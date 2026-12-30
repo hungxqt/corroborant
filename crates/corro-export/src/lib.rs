@@ -1,4 +1,24 @@
-//! Output formats: CycloneDX, SPDX, SARIF and canonical JSON. Writers land in M7.
+//! Output formats: CycloneDX 1.7 and 1.6, SPDX 2.3, SARIF 2.1.0 and canonical JSON.
+//!
+//! Every document is deterministic (INV-14, INV-99): the writers sort their
+//! input, the only timestamp is the run's admission time, the SBOM serial
+//! number is derived from the run manifest, and the bytes are canonical JSON
+//! (RFC 8785, profile `corro-jcs-1`).
+
+pub mod cyclonedx;
+pub mod input;
+pub mod json;
+pub mod sarif;
+pub mod serial;
+pub mod spdx;
+
+use corro_model::CanonError;
+
+pub use input::{
+    CatalogueAge, Checksum, Component, Coverage, CoverageEntry, CoverageStatus, Dependency,
+    DimensionCoverage, Finding, FindingsReport, HashAlgorithm, MatchStatus, Origin, Rank,
+    RankingPolicy, Sbom, ScanSummary, Tool,
+};
 
 /// Output formats supported in P0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,6 +55,135 @@ impl Format {
             Self::Json => "corro-jcs-1",
         }
     }
+
+    /// True for the SBOM formats.
+    pub const fn is_sbom(self) -> bool {
+        matches!(self, Self::CycloneDx17 | Self::CycloneDx16 | Self::Spdx23)
+    }
+}
+
+/// Export errors.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExportError {
+    /// Two components share a Package-URL.
+    #[error("component {0} is listed more than once")]
+    DuplicateComponent(String),
+    /// A dependency edge names a component that is not listed.
+    #[error("dependency {parent} -> {child} names a component that is not listed")]
+    UnknownDependency {
+        /// Depending component.
+        parent: String,
+        /// Dependency.
+        child: String,
+    },
+    /// A checksum is not lowercase hex of the algorithm's length.
+    #[error("{algorithm} checksum of {purl} is not lowercase hex of the expected length")]
+    InvalidChecksum {
+        /// The component.
+        purl: String,
+        /// Algorithm code.
+        algorithm: &'static str,
+    },
+    /// The format does not apply to the document kind.
+    #[error("format {format:?} cannot export {document}")]
+    UnsupportedFormat {
+        /// The requested format.
+        format: Format,
+        /// The document kind.
+        document: &'static str,
+    },
+    /// Canonical encoding failed.
+    #[error("canonical encoding failed: {0}")]
+    Canon(#[from] CanonError),
+}
+
+/// Writes an SBOM in one of the SBOM formats.
+pub fn export_sbom(format: Format, sbom: &Sbom) -> Result<Vec<u8>, ExportError> {
+    match format {
+        Format::CycloneDx17 => cyclonedx::render(sbom, cyclonedx::SpecVersion::V1_7),
+        Format::CycloneDx16 => cyclonedx::render(sbom, cyclonedx::SpecVersion::V1_6),
+        Format::Spdx23 => spdx::render(sbom),
+        Format::Sarif210 | Format::Json => Err(ExportError::UnsupportedFormat {
+            format,
+            document: "an SBOM",
+        }),
+    }
+}
+
+/// Writes a findings report as SARIF or canonical JSON (`corro.findings/v1`).
+pub fn export_findings(format: Format, report: &FindingsReport) -> Result<Vec<u8>, ExportError> {
+    match format {
+        Format::Sarif210 => sarif::render(report),
+        Format::Json => json::findings(report),
+        Format::CycloneDx17 | Format::CycloneDx16 | Format::Spdx23 => {
+            Err(ExportError::UnsupportedFormat {
+                format,
+                document: "a findings report",
+            })
+        }
+    }
+}
+
+/// Sorted, de-duplicated copy of `items`.
+pub(crate) fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
+    let mut out = items.to_vec();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Validates an SBOM and returns its components sorted by Package-URL, with
+/// their checksums and source paths sorted, and its edges sorted.
+pub(crate) fn normalise(sbom: &Sbom) -> Result<(Vec<Component>, Vec<Dependency>), ExportError> {
+    let mut components: Vec<Component> = sbom
+        .components
+        .iter()
+        .map(|component| Component {
+            checksums: sorted(&component.checksums),
+            source_paths: sorted(&component.source_paths),
+            ..component.clone()
+        })
+        .collect();
+    components.sort_by(|a, b| a.purl.cmp(&b.purl));
+    for pair in components.windows(2) {
+        if pair[0].purl == pair[1].purl {
+            return Err(ExportError::DuplicateComponent(
+                pair[0].purl.as_str().to_owned(),
+            ));
+        }
+    }
+    for component in &components {
+        for checksum in &component.checksums {
+            if let Some(len) = checksum.algorithm.hex_len() {
+                let hex = checksum.value.len() == len
+                    && checksum
+                        .value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !hex {
+                    return Err(ExportError::InvalidChecksum {
+                        purl: component.purl.as_str().to_owned(),
+                        algorithm: checksum.algorithm.code(),
+                    });
+                }
+            }
+        }
+    }
+    let dependencies = sorted(&sbom.dependencies);
+    let known = |purl: &corro_model::Purl| {
+        components
+            .binary_search_by(|component| component.purl.cmp(purl))
+            .is_ok()
+    };
+    for edge in &dependencies {
+        if !known(&edge.parent) || !known(&edge.child) {
+            return Err(ExportError::UnknownDependency {
+                parent: edge.parent.as_str().to_owned(),
+                child: edge.child.as_str().to_owned(),
+            });
+        }
+    }
+    Ok((components, dependencies))
 }
 
 #[cfg(test)]
@@ -47,5 +196,14 @@ mod tests {
         versions.sort_unstable();
         versions.dedup();
         assert_eq!(versions.len(), Format::ALL.len());
+    }
+
+    #[test]
+    fn only_sbom_formats_are_sbom_formats() {
+        let sbom: Vec<Format> = Format::ALL.into_iter().filter(|f| f.is_sbom()).collect();
+        assert_eq!(
+            sbom,
+            vec![Format::CycloneDx17, Format::CycloneDx16, Format::Spdx23]
+        );
     }
 }

@@ -1,0 +1,140 @@
+//! Canonical JSON documents (`corro.findings/v1`, `corro.scan/v1`, `corro.coverage/v1`).
+//!
+//! Each document is JCS with a `schema` member naming its schema. Findings are
+//! written in rank order, then unranked findings by dedup key.
+
+use corro_model::{ScanRunId, to_canonical_value_bytes};
+use serde_json::{Value, json};
+
+use crate::input::{
+    Coverage, CoverageEntry, Finding, FindingsReport, RankingPolicy, ScanSummary, Tool,
+};
+use crate::{ExportError, sorted};
+
+/// Schema of a findings report.
+pub const FINDINGS_SCHEMA: &str = "corro.findings/v1";
+/// Schema of a scan summary.
+pub const SCAN_SCHEMA: &str = "corro.scan/v1";
+/// Schema of a coverage disclosure.
+pub const COVERAGE_SCHEMA: &str = "corro.coverage/v1";
+
+/// Finding kind of every P0 finding.
+pub const DEPENDENCY_KIND: &str = "dependency";
+
+fn entries(list: &[CoverageEntry]) -> Vec<Value> {
+    sorted(list)
+        .iter()
+        .map(|entry| json!({"subject": entry.subject, "reason": entry.reason}))
+        .collect()
+}
+
+/// The coverage object embedded in every document.
+pub fn coverage_value(coverage: &Coverage) -> Value {
+    let mut dimensions = coverage.dimensions.clone();
+    dimensions.sort_by(|a, b| a.dimension.cmp(&b.dimension));
+    let mut catalogues = coverage.catalogues.clone();
+    catalogues.sort_by_key(|c| c.ecosystem);
+    catalogues.dedup_by(|a, b| a.ecosystem == b.ecosystem);
+    json!({
+        "status": coverage.status.as_str(),
+        "dimensions": dimensions.iter().map(|d| json!({
+            "dimension": d.dimension,
+            "status": d.status.as_str(),
+            "gaps": entries(&d.gaps),
+            "exclusions": entries(&d.exclusions),
+        })).collect::<Vec<_>>(),
+        "catalogues": catalogues.iter().map(|c| json!({
+            "ecosystem": c.ecosystem.purl_type(),
+            "as_of": c.as_of,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) fn tool_value(tool: &Tool) -> Value {
+    json!({"name": tool.name, "version": tool.version})
+}
+
+pub(crate) fn policy_value(policy: &RankingPolicy) -> Value {
+    json!({
+        "id": policy.id,
+        "version": policy.version,
+        "sha256": policy.sha256.to_string(),
+        "ordering_coverage": {
+            "status": policy.ordering.as_str(),
+            "reasons": policy.ordering_reasons,
+        },
+    })
+}
+
+/// Findings in report order: ranked by position, then unranked by dedup key.
+pub(crate) fn ordered(findings: &[Finding]) -> Vec<&Finding> {
+    let mut out: Vec<&Finding> = findings.iter().collect();
+    out.sort_by(|a, b| {
+        let key = |f: &Finding| (f.rank.is_none(), f.rank.as_ref().map_or(0, |r| r.position));
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| a.dedup_key.as_bytes().cmp(b.dedup_key.as_bytes()))
+    });
+    out
+}
+
+fn finding_value(finding: &Finding) -> Value {
+    let rank = finding.rank.as_ref();
+    json!({
+        "id": finding.id,
+        "kind": DEPENDENCY_KIND,
+        "dedup_key": finding.dedup_key,
+        "advisory": finding.advisory,
+        "withheld_aliases": sorted(&finding.withheld_aliases),
+        "purl": finding.component.as_str(),
+        "status": finding.status.as_str(),
+        "severity": finding.severity,
+        "cvss": finding.cvss.map(|score| score.tenths()),
+        "locations": sorted(&finding.locations),
+        "position": rank.map(|r| r.position),
+        "tier": rank.map(|r| r.tier),
+        "rank_explanation": rank.map(|r| r.explanation.clone()),
+    })
+}
+
+/// Writes a findings report (`corro.findings/v1`).
+pub fn findings(report: &FindingsReport) -> Result<Vec<u8>, ExportError> {
+    let document = json!({
+        "schema": FINDINGS_SCHEMA,
+        "tool": tool_value(&report.tool),
+        "engagement": report.engagement,
+        "run": report.run,
+        "ranking_policy": policy_value(&report.policy),
+        "coverage": coverage_value(&report.coverage),
+        "findings": ordered(&report.findings).into_iter().map(finding_value).collect::<Vec<_>>(),
+    });
+    Ok(to_canonical_value_bytes(&document)?)
+}
+
+/// Writes a scan summary (`corro.scan/v1`).
+pub fn scan(summary: &ScanSummary) -> Result<Vec<u8>, ExportError> {
+    let document = json!({
+        "schema": SCAN_SCHEMA,
+        "tool": tool_value(&summary.tool),
+        "engagement": summary.engagement,
+        "run": summary.run,
+        "subject": summary.subject,
+        "admitted_at": summary.admitted_at,
+        "finished_at": summary.finished_at,
+        "run_manifest_sha256": summary.run_manifest_sha256.to_string(),
+        "components": summary.components,
+        "findings": summary.findings,
+        "coverage": coverage_value(&summary.coverage),
+    });
+    Ok(to_canonical_value_bytes(&document)?)
+}
+
+/// Writes the coverage disclosure of a run (`corro.coverage/v1`).
+pub fn coverage(run: &ScanRunId, coverage: &Coverage) -> Result<Vec<u8>, ExportError> {
+    let mut document = coverage_value(coverage);
+    if let Value::Object(members) = &mut document {
+        members.insert("schema".into(), json!(COVERAGE_SCHEMA));
+        members.insert("run".into(), json!(run));
+    }
+    Ok(to_canonical_value_bytes(&document)?)
+}

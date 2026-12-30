@@ -52,6 +52,13 @@ jobs:
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
       - run: cargo xtask layering
 
+  schemas:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
+      - run: cargo xtask schemas
+
   msrv:
     runs-on: ubuntu-24.04
     steps:

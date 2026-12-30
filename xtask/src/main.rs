@@ -13,13 +13,14 @@ fn main() -> ExitCode {
     {
         ["layering"] => layering(),
         ["migrations-frozen"] => migrations_frozen(),
+        ["schemas"] => schemas(),
         ["build-plugins", flags @ ..] if flags.iter().all(|flag| *flag == "--dev-key") => {
             build_plugins(xtask::plugins::Options {
                 dev_key: !flags.is_empty(),
             })
         }
         _ => {
-            eprintln!("usage: cargo xtask <layering|migrations-frozen>");
+            eprintln!("usage: cargo xtask <layering|migrations-frozen|schemas>");
             eprintln!("       cargo xtask build-plugins [--dev-key]");
             ExitCode::from(2)
         }
@@ -97,5 +98,29 @@ fn migrations_frozen() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+fn schemas() -> ExitCode {
+    match xtask::schemas::run(&root()) {
+        Ok(report) => {
+            for (document, set) in &report.validated {
+                println!("valid: {document} ({set})");
+            }
+            for document in &report.product {
+                println!("product schema, not validated here: {document}");
+            }
+            println!(
+                "schemas: {} documents valid against pinned official schemas",
+                report.validated.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(failures) => {
+            for failure in &failures {
+                eprintln!("error: {failure}");
+            }
+            ExitCode::from(1)
+        }
     }
 }
