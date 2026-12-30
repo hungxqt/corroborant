@@ -9,6 +9,9 @@ pub mod ecosystem;
 pub mod engagement;
 pub mod hash;
 pub mod id;
+pub mod purl;
+pub mod redact;
+pub mod risk;
 pub mod time;
 
 pub use canon::{CanonError, to_canonical_bytes, to_canonical_value_bytes};
@@ -16,4 +19,7 @@ pub use ecosystem::Ecosystem;
 pub use engagement::EngagementStatus;
 pub use hash::{Digest32, HashDomain, HashDomainError, framed_sha256, sha256};
 pub use id::{BoundaryId, EngagementId, IdError, PrincipalId};
+pub use purl::{Purl, PurlError};
+pub use redact::{Redacted, redact_url};
+pub use risk::{Criticality, CvssScore, EpssPcm, Exposure, Reachability, RiskError, Severity};
 pub use time::{Clock, SystemClock, TimeError, UtcTimestamp};
