@@ -1,7 +1,11 @@
 //! Advisory catalogue (OSV, KEV, EPSS), version comparison and matching.
 //! Milestone M6 adds import, sync and matching.
 
+pub mod version;
+
 use corro_model::Ecosystem;
+
+pub use version::{Pep440Version, SemVersion, Version, VersionError, VersionScheme};
 
 /// The OSV ecosystem name for a P0 ecosystem.
 pub const fn osv_ecosystem(ecosystem: Ecosystem) -> &'static str {

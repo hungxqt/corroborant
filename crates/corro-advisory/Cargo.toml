@@ -10,6 +10,12 @@ publish.workspace = true
 
 [dependencies]
 corro-model.workspace = true
+pep440_rs.workspace = true
+semver.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true
