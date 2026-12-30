@@ -1,0 +1,105 @@
+# Single source of truth for internal dependency layering (checked by `cargo xtask layering`
+# and xtask/tests/layering.rs).
+#   deps    = internal crates allowed in [dependencies] and [build-dependencies]
+#   dev     = extra internal crates allowed in [dev-dependencies]
+#   forbid  = external crates this crate must never depend on (normal/build sections)
+#   licence = exact `license` value required in the crate manifest
+#   product = binaries of this crate count toward the R-19 budget
+# Any internal edge not listed here fails CI.
+
+[budget]
+product_binaries = 4
+
+[crate.corro-model]
+licence = "Apache-2.0"
+deps = []
+forbid = ["tokio", "reqwest", "hyper", "sqlx", "wasmtime", "cedar-policy"]
+
+[crate.corro-plugin-sdk]
+licence = "MIT OR Apache-2.0"
+deps = []
+forbid = ["tokio", "reqwest", "hyper", "sqlx", "wasmtime"]
+
+[crate.corro-engine-sca]
+licence = "MIT OR Apache-2.0"
+deps = ["corro-plugin-sdk"]
+forbid = ["tokio", "reqwest", "hyper", "sqlx", "wasmtime"]
+
+[crate.corro-store]
+licence = "Apache-2.0"
+deps = ["corro-model"]
+dev = ["corro-testkit"]
+forbid = ["reqwest", "hyper", "wasmtime"]
+
+[crate.corro-store-sqlite]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-store"]
+dev = ["corro-store-conformance", "corro-testkit"]
+forbid = ["reqwest", "hyper", "wasmtime"]
+
+[crate.corro-store-conformance]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-store"]
+
+[crate.corro-kernel]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-store"]
+dev = ["corro-testkit", "corro-store-sqlite"]
+forbid = ["tokio", "reqwest", "hyper", "sqlx", "wasmtime"]
+
+[crate.corro-config]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-kernel"]
+dev = ["corro-testkit"]
+forbid = ["reqwest", "hyper", "sqlx", "wasmtime"]
+
+[crate.corro-plugin-host]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-kernel", "corro-plugin-sdk"]
+dev = ["corro-testkit"]
+forbid = ["reqwest", "hyper", "sqlx"]
+
+[crate.corro-advisory]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-store"]
+dev = ["corro-testkit", "corro-store-sqlite"]
+forbid = ["wasmtime"]
+
+[crate.corro-export]
+licence = "Apache-2.0"
+deps = ["corro-model"]
+dev = ["corro-testkit"]
+forbid = ["tokio", "reqwest", "hyper", "sqlx", "wasmtime"]
+
+[crate.corro-pipeline]
+licence = "Apache-2.0"
+deps = ["corro-model", "corro-store", "corro-kernel", "corro-plugin-host", "corro-advisory", "corro-export"]
+dev = ["corro-testkit", "corro-store-sqlite"]
+forbid = ["reqwest", "hyper"]
+
+[crate.corro]
+licence = "Apache-2.0"
+product = true
+deps = [
+  "corro-model", "corro-config", "corro-store", "corro-store-sqlite", "corro-kernel",
+  "corro-plugin-host", "corro-advisory", "corro-export", "corro-pipeline",
+]
+dev = ["corro-testkit"]
+
+[crate.corro-server]
+licence = "Apache-2.0"
+product = true
+deps = ["corro-model", "corro-config", "corro-store", "corro-kernel", "corro-pipeline", "corro-export"]
+
+[crate.corro-agent]
+licence = "Apache-2.0"
+product = true
+deps = ["corro-model", "corro-config"]
+
+[crate.corro-testkit]
+licence = "Apache-2.0"
+deps = ["corro-model"]
+
+[crate.xtask]
+licence = "Apache-2.0"
+deps = []

@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+authors = ["The Corroborant Authors"]
+publish = false
+
+[workspace.dependencies]
+# Internal crates (path only; never published in P0). Later milestones add each one here when a
+# member first depends on it.
+corro-kernel = { path = "crates/corro-kernel" }
+corro-model = { path = "crates/corro-model" }
+corro-plugin-sdk = { path = "crates/corro-plugin-sdk" }
+corro-testkit = { path = "crates/corro-testkit" }
+
+# External crates used by the scaffold. Later milestones add the rest of §5.2 here.
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.27"
+toml = "1.2.3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+incremental = false
+debug = false
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+strip = "symbols"

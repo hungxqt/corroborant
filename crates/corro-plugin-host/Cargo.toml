@@ -1,0 +1,15 @@
+[package]
+name = "corro-plugin-host"
+description = "Corroborant plugin host and WebAssembly sandbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+corro-kernel.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "corro-store"
+description = "Storage abstraction shared by every Corroborant backend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+corro-model.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

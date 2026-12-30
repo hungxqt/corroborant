@@ -1,0 +1,6 @@
+/target/
+/fuzz/target/
+/fuzz/artifacts/
+*.profraw
+.DS_Store
+/.corro-dev/

@@ -1,0 +1,37 @@
+//! Advisory catalogue (OSV, KEV, EPSS), version comparison and matching.
+//! Milestone M6 adds import, sync and matching.
+
+use corro_model::Ecosystem;
+
+/// The OSV ecosystem name for a P0 ecosystem.
+pub const fn osv_ecosystem(ecosystem: Ecosystem) -> &'static str {
+    match ecosystem {
+        Ecosystem::Cargo => "crates.io",
+        Ecosystem::Npm => "npm",
+        Ecosystem::Go => "Go",
+        Ecosystem::PyPi => "PyPI",
+    }
+}
+
+/// The P0 ecosystem for an OSV ecosystem name; `None` for unsupported ecosystems.
+pub fn from_osv_ecosystem(name: &str) -> Option<Ecosystem> {
+    Ecosystem::ALL
+        .into_iter()
+        .find(|ecosystem| osv_ecosystem(*ecosystem) == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osv_names_round_trip() {
+        for ecosystem in Ecosystem::ALL {
+            assert_eq!(
+                from_osv_ecosystem(osv_ecosystem(ecosystem)),
+                Some(ecosystem)
+            );
+        }
+        assert_eq!(from_osv_ecosystem("Maven"), None);
+    }
+}

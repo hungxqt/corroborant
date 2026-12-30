@@ -1,0 +1,63 @@
+package corroborant:sca@0.1.0;
+
+/// Types exchanged between the host and an SCA analyzer.
+interface types {
+    /// One input file; `path` is relative to the scan root and uses `/`.
+    record input-file {
+        path: string,
+        bytes: list<u8>,
+    }
+
+    /// Package ecosystems understood by the P0 analyzer.
+    enum ecosystem {
+        cargo,
+        npm,
+        go,
+        pypi,
+    }
+
+    /// A component declared by a lockfile.
+    record component {
+        ecosystem: ecosystem,
+        name: string,
+        version: option<string>,
+        checksum: option<string>,
+        source-path: string,
+    }
+
+    /// A dependency edge between two components, by index into `components`.
+    record edge {
+        parent: u32,
+        child: u32,
+    }
+
+    /// Why part of the input was not analysed.
+    enum gap-reason {
+        parse-error,
+        unsupported-format,
+        missing-lockfile,
+        unpinned-version,
+        resource-limit,
+    }
+
+    /// A coverage gap.
+    record coverage-gap {
+        path: string,
+        reason: gap-reason,
+        detail: string,
+    }
+
+    /// Analyzer result.
+    record analyze-output {
+        components: list<component>,
+        edges: list<edge>,
+        gaps: list<coverage-gap>,
+        withheld-checksums: list<string>,
+    }
+}
+
+/// An SCA analyzer: pure computation over the files the host provides.
+world sca-analyzer {
+    use types.{input-file, analyze-output};
+    export analyze: func(files: list<input-file>) -> result<analyze-output, string>;
+}

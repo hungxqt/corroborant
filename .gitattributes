@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.sql text eol=lf
+*.wit text eol=lf
+*.lock text eol=lf
+*.wasm binary
+*.zip binary
+*.gz binary
+*.png binary

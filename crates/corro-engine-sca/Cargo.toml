@@ -1,0 +1,15 @@
+[package]
+name = "corro-engine-sca"
+description = "First-party software-composition analyzer for Corroborant."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+corro-plugin-sdk.workspace = true
+
+[lints]
+workspace = true
