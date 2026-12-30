@@ -205,4 +205,40 @@ mod tests {
         let header = format!("package corroborant:sca@{SCA_CONTRACT_VERSION};");
         assert!(SCA_WIT.lines().any(|line| line.trim() == header));
     }
+
+    #[test]
+    fn every_rust_code_is_a_wit_enum_case() {
+        let codes = Ecosystem::ALL
+            .iter()
+            .map(|e| e.code())
+            .chain([Origin::Registry, Origin::Git, Origin::Path, Origin::Url].map(Origin::code))
+            .chain(
+                [
+                    HashAlgorithm::Md5,
+                    HashAlgorithm::Sha1,
+                    HashAlgorithm::Sha256,
+                    HashAlgorithm::Sha384,
+                    HashAlgorithm::Sha512,
+                    HashAlgorithm::GoH1,
+                ]
+                .map(HashAlgorithm::code),
+            )
+            .chain(
+                [
+                    GapReason::ParseError,
+                    GapReason::UnsupportedFormat,
+                    GapReason::MissingLockfile,
+                    GapReason::UnpinnedVersion,
+                    GapReason::ResourceLimit,
+                ]
+                .map(GapReason::code),
+            );
+        for code in codes {
+            let case = format!("{code},");
+            assert!(
+                SCA_WIT.lines().any(|line| line.trim() == case),
+                "`{code}` is not a case in wit/sca.wit"
+            );
+        }
+    }
 }

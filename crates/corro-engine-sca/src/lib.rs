@@ -16,6 +16,8 @@ use corro_plugin_sdk::{AnalyzeOutput, Ecosystem, GapReason, InputFile};
 
 mod cargo;
 mod checksum;
+#[cfg(target_arch = "wasm32")]
+mod component;
 pub mod detect;
 mod go;
 mod inventory;

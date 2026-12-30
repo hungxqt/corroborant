@@ -16,13 +16,52 @@ interface types {
         pypi,
     }
 
-    /// A component declared by a lockfile.
+    /// Where a component's content comes from.
+    enum origin {
+        /// A package registry or package index.
+        registry,
+        /// A version-control checkout.
+        git,
+        /// A directory or file inside or beside the project.
+        path,
+        /// A direct archive URL that is not a registry.
+        url,
+    }
+
+    /// Hash algorithm of a declared checksum.
+    enum hash-algorithm {
+        md5,
+        sha1,
+        sha256,
+        sha384,
+        sha512,
+        /// Go module hash `h1`, as `go.sum` records it.
+        go-h1,
+    }
+
+    /// A checksum declared by a lockfile.
+    record checksum {
+        algorithm: hash-algorithm,
+        /// Lowercase hex digest; for `go-h1` the base64 text after `h1:`.
+        value: string,
+    }
+
+    /// A component declared by one or more lockfiles.
     record component {
         ecosystem: ecosystem,
+        /// Package name; PyPI names are normalised as in PEP 503.
         name: string,
+        /// Exact version, when the lockfile pins one.
         version: option<string>,
-        checksum: option<string>,
-        source-path: string,
+        origin: origin,
+        /// Locations with credentials, query and fragment removed; sorted, unique.
+        locations: list<string>,
+        /// Declared checksums; sorted, unique; empty when withheld.
+        checksums: list<checksum>,
+        /// True when lockfiles disagreed on the checksum, so none is reported (INV-17).
+        checksum-withheld: bool,
+        /// Lockfiles that declare the component; sorted, unique.
+        lockfiles: list<string>,
     }
 
     /// A dependency edge between two components, by index into `components`.
@@ -44,19 +83,20 @@ interface types {
     record coverage-gap {
         path: string,
         reason: gap-reason,
+        /// Never contains file content beyond package names.
         detail: string,
     }
 
-    /// Analyzer result.
+    /// Analyzer result; every list is sorted.
     record analyze-output {
         components: list<component>,
         edges: list<edge>,
         gaps: list<coverage-gap>,
-        withheld-checksums: list<string>,
     }
 }
 
-/// An SCA analyzer: pure computation over the files the host provides.
+/// An SCA analyzer: pure computation over the files the host provides. It imports nothing
+/// beyond the WASI interfaces the Rust standard library links.
 world sca-analyzer {
     use types.{input-file, analyze-output};
     export analyze: func(files: list<input-file>) -> result<analyze-output, string>;
