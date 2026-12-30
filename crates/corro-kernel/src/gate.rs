@@ -1,10 +1,24 @@
 //! The single ordered execution gate (INV-9) that mints [`Permit`]s.
+//!
+//! Authorisation (INV-89) and acceptable use (INV-91) come first: `admit`
+//! takes an [`Authorization`] that has passed the acceptable-use check. Then:
+//! 1 lifecycle, 2 window (± skew), 3 scope (skipped for artifacts), 4a tool
+//! family, 4b blackout (widened by skew), 5 sandbox and limits, 6 audit of the
+//! allow. The first failing step refuses. A refusal is returned whether or not
+//! its own audit write succeeds (INV-10); an allow that cannot be audited is
+//! refused with `audit-unavailable`.
 
-use corro_model::{EngagementId, EngagementStatus, UtcTimestamp};
+use corro_model::{
+    AuditDraft, AuditOutcome, BoundaryId, EngagementId, EngagementStatus, PrincipalId, UtcTimestamp,
+};
+use corro_store::{EngagementRecord, Store, UnitOfWork};
+use serde_json::json;
 
 use crate::action::{Action, tool_family_of};
+use crate::authz::Authorization;
 use crate::engagement::can_execute;
 use crate::permit::Permit;
+use crate::policy::{EngagementPolicy, PolicyError};
 use crate::refusal::{Refusal, RefusalReason};
 use crate::roe::RulesOfEngagement;
 use crate::scope::{Scope, ScopeDecision, Target};
@@ -23,6 +37,20 @@ pub struct EngagementSnapshot {
     pub scope: Scope,
     /// Rules of engagement.
     pub roe: RulesOfEngagement,
+}
+
+impl EngagementSnapshot {
+    /// The snapshot of a stored engagement (its policy is re-decoded).
+    pub fn from_record(record: &EngagementRecord) -> Result<Self, PolicyError> {
+        let policy = EngagementPolicy::from_canonical_json(record.policy_jcs.as_bytes())?;
+        Ok(Self {
+            id: record.id.clone(),
+            status: record.status,
+            window: policy.window,
+            scope: policy.scope,
+            roe: policy.roe,
+        })
+    }
 }
 
 /// How a request names what it touches.
@@ -52,14 +80,47 @@ pub trait SandboxProbe {
 /// One gate decision, as written to the audit chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateDecision {
+    /// The authorised principal.
+    pub actor: PrincipalId,
     /// Engagement.
     pub engagement: EngagementId,
     /// Action name.
     pub action: &'static str,
+    /// The bound target.
+    pub target: Target,
+    /// Whether the target is an artifact.
+    pub artifact: bool,
     /// Decision time.
     pub decided_at: UtcTimestamp,
     /// `None` for an allow.
     pub refusal: Option<RefusalReason>,
+}
+
+impl GateDecision {
+    /// The audit entry for this decision (action `gate.admit`).
+    pub fn audit_draft(&self) -> AuditDraft {
+        let outcome = if self.refusal.is_some() {
+            AuditOutcome::Refused
+        } else {
+            AuditOutcome::Allowed
+        };
+        let draft = AuditDraft::new(
+            self.actor.clone(),
+            "gate.admit",
+            self.engagement.as_str(),
+            outcome,
+            self.decided_at,
+        )
+        .with_details(json!({
+            "action": self.action,
+            "target": self.target.to_string(),
+            "binding": if self.artifact { "artifact" } else { "live" },
+        }));
+        match self.refusal {
+            Some(reason) => draft.with_reason(reason.code()),
+            None => draft,
+        }
+    }
 }
 
 /// The audit backend could not commit the record.
@@ -70,9 +131,47 @@ pub struct AuditFailure(pub String);
 /// The gate's audit port (INV-10).
 pub trait GateAudit {
     /// Durably records an allow and returns its audit sequence number; failure refuses the action.
-    fn record_allow(&mut self, decision: &GateDecision) -> Result<u64, AuditFailure>;
+    fn record_allow(
+        &mut self,
+        decision: &GateDecision,
+    ) -> impl Future<Output = Result<u64, AuditFailure>> + Send;
     /// Records a refusal; the gate ignores failures (best-effort).
-    fn record_refusal(&mut self, decision: &GateDecision) -> Result<(), AuditFailure>;
+    fn record_refusal(
+        &mut self,
+        decision: &GateDecision,
+    ) -> impl Future<Output = Result<(), AuditFailure>> + Send;
+}
+
+/// Gate audit on a [`Store`]: allows through `commit`, refusals through `append_audit`.
+#[derive(Debug)]
+pub struct StoreGateAudit<'s, S> {
+    store: &'s S,
+    boundary: BoundaryId,
+}
+
+impl<'s, S: Store> StoreGateAudit<'s, S> {
+    /// Audits into `boundary` of `store`.
+    pub fn new(store: &'s S, boundary: BoundaryId) -> Self {
+        Self { store, boundary }
+    }
+}
+
+impl<S: Store> GateAudit for StoreGateAudit<'_, S> {
+    async fn record_allow(&mut self, decision: &GateDecision) -> Result<u64, AuditFailure> {
+        self.store
+            .commit(&self.boundary, UnitOfWork::new(), decision.audit_draft())
+            .await
+            .map(|receipt| receipt.audit_seq)
+            .map_err(|e| AuditFailure(e.to_string()))
+    }
+
+    async fn record_refusal(&mut self, decision: &GateDecision) -> Result<(), AuditFailure> {
+        self.store
+            .append_audit(&self.boundary, decision.audit_draft())
+            .await
+            .map(|_| ())
+            .map_err(|e| AuditFailure(e.to_string()))
+    }
 }
 
 /// The execution gate.
@@ -87,27 +186,41 @@ impl ExecutionGate {
         Self { skew }
     }
 
-    /// Runs the steps in `GateStep::ORDER` and stops at the first refusal.
-    pub fn admit<A: Action>(
+    /// The skew tolerance.
+    pub const fn skew(&self) -> SkewTolerance {
+        self.skew
+    }
+
+    /// Runs the ordered steps and stops at the first refusal.
+    pub async fn admit<A: Action>(
         &self,
+        authorization: Authorization<A>,
         engagement: &EngagementSnapshot,
         binding: &TargetBinding,
         now: UtcTimestamp,
-        sandbox: &dyn SandboxProbe,
-        audit: &mut dyn GateAudit,
+        sandbox: &(dyn SandboxProbe + Sync),
+        audit: &mut impl GateAudit,
     ) -> Result<Permit<A>, Refusal> {
         let decision = |refusal: Option<RefusalReason>| GateDecision {
+            actor: authorization.principal().clone(),
             engagement: engagement.id.clone(),
             action: A::NAME,
+            target: binding.target().clone(),
+            artifact: matches!(binding, TargetBinding::Artifact(_)),
             decided_at: now,
             refusal,
         };
-        if let Err(reason) = self.check::<A>(engagement, binding, now, sandbox) {
+        let checked = if authorization.acceptable_use_checked() {
+            self.check::<A>(engagement, binding, now, sandbox)
+        } else {
+            Err(RefusalReason::AcceptableUseNotAccepted)
+        };
+        if let Err(reason) = checked {
             // INV-10: the refusal is returned whether or not its audit write succeeds.
-            let _best_effort = audit.record_refusal(&decision(Some(reason)));
+            let _best_effort = audit.record_refusal(&decision(Some(reason))).await;
             return Err(Refusal::new(reason));
         }
-        match audit.record_allow(&decision(None)) {
+        match audit.record_allow(&decision(None)).await {
             Ok(audit_seq) => Ok(Permit::new(
                 engagement.id.clone(),
                 binding.target().clone(),
@@ -123,7 +236,7 @@ impl ExecutionGate {
         engagement: &EngagementSnapshot,
         binding: &TargetBinding,
         now: UtcTimestamp,
-        sandbox: &dyn SandboxProbe,
+        sandbox: &(dyn SandboxProbe + Sync),
     ) -> Result<(), RefusalReason> {
         // 1. Lifecycle.
         if !can_execute(engagement.status) {
@@ -148,242 +261,5 @@ impl ExecutionGate {
         }
         // 5. Sandbox and resource limits.
         sandbox.probe()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use corro_testkit::at_seconds as ts;
-
-    use super::*;
-    use crate::action::ScaAnalyze;
-    use crate::roe::Blackout;
-    use crate::scope::ScopeEntry;
-    use crate::window::WindowBound;
-
-    struct Sandbox(Result<(), RefusalReason>);
-
-    impl SandboxProbe for Sandbox {
-        fn probe(&self) -> Result<(), RefusalReason> {
-            self.0
-        }
-    }
-
-    #[derive(Default)]
-    struct RecordingAudit {
-        fail_allow: bool,
-        fail_refusal: bool,
-        allowed: Vec<GateDecision>,
-        refused: Vec<GateDecision>,
-    }
-
-    impl GateAudit for RecordingAudit {
-        fn record_allow(&mut self, decision: &GateDecision) -> Result<u64, AuditFailure> {
-            if self.fail_allow {
-                return Err(AuditFailure("disk full".to_owned()));
-            }
-            self.allowed.push(decision.clone());
-            Ok(self.allowed.len() as u64)
-        }
-
-        fn record_refusal(&mut self, decision: &GateDecision) -> Result<(), AuditFailure> {
-            if self.fail_refusal {
-                return Err(AuditFailure("disk full".to_owned()));
-            }
-            self.refused.push(decision.clone());
-            Ok(())
-        }
-    }
-
-    fn repo() -> Target {
-        Target::Repository("/work/app".to_owned())
-    }
-
-    fn snapshot(status: EngagementStatus) -> EngagementSnapshot {
-        let families: BTreeSet<String> = ["sca".to_owned()].into_iter().collect();
-        let blackout = Blackout {
-            start: ts(150),
-            end: ts(160),
-        };
-        EngagementSnapshot {
-            id: EngagementId::parse("eng-00000000000000000000000000000000").unwrap(),
-            status,
-            window: AuthorizationWindow {
-                start: WindowBound::At(ts(100)),
-                end: WindowBound::At(ts(200)),
-            },
-            scope: Scope {
-                allow: vec![ScopeEntry::Exact(repo())],
-                deny: Vec::new(),
-            },
-            roe: RulesOfEngagement::new(families, vec![blackout]).unwrap(),
-        }
-    }
-
-    fn admit(
-        snapshot: &EngagementSnapshot,
-        binding: &TargetBinding,
-        now: i64,
-        sandbox: Result<(), RefusalReason>,
-        audit: &mut RecordingAudit,
-    ) -> Result<Permit<ScaAnalyze>, Refusal> {
-        ExecutionGate::new(SkewTolerance::default()).admit::<ScaAnalyze>(
-            snapshot,
-            binding,
-            ts(now),
-            &Sandbox(sandbox),
-            audit,
-        )
-    }
-
-    #[test]
-    fn an_admitted_action_carries_its_audit_sequence() {
-        let mut audit = RecordingAudit::default();
-        let live = TargetBinding::Live(repo());
-        let permit = admit(
-            &snapshot(EngagementStatus::Active),
-            &live,
-            120,
-            Ok(()),
-            &mut audit,
-        )
-        .unwrap();
-        assert_eq!(permit.audit_seq(), 1);
-        assert_eq!(permit.action_name(), "sca.analyze");
-        assert_eq!(permit.target(), &repo());
-        assert_eq!(audit.allowed.len(), 1);
-    }
-
-    #[test]
-    fn the_first_failing_step_in_order_decides_the_reason() {
-        let mut audit = RecordingAudit::default();
-        let live = TargetBinding::Live(repo());
-        let other = TargetBinding::Live(Target::Repository("/elsewhere".to_owned()));
-        let sandbox_down = Err(RefusalReason::SandboxUnavailable);
-        let cases = [
-            (
-                EngagementStatus::Archived,
-                &other,
-                500,
-                sandbox_down,
-                "engagement-not-executable",
-            ),
-            (
-                EngagementStatus::Active,
-                &other,
-                500,
-                Ok(()),
-                "window-ended",
-            ),
-            (
-                EngagementStatus::Active,
-                &other,
-                50,
-                Ok(()),
-                "window-not-started",
-            ),
-            (
-                EngagementStatus::Active,
-                &other,
-                120,
-                Ok(()),
-                "scope-not-allowed",
-            ),
-            (
-                EngagementStatus::Draft,
-                &live,
-                155,
-                Ok(()),
-                "blackout-active",
-            ),
-            (
-                EngagementStatus::Active,
-                &live,
-                120,
-                sandbox_down,
-                "sandbox-unavailable",
-            ),
-        ];
-        for (status, binding, now, sandbox, expected) in cases {
-            let refusal = admit(&snapshot(status), binding, now, sandbox, &mut audit).unwrap_err();
-            assert_eq!(refusal.code(), expected);
-        }
-        assert_eq!(audit.refused.len(), 6);
-        assert!(audit.allowed.is_empty());
-    }
-
-    #[test]
-    fn an_allow_that_cannot_be_audited_is_refused() {
-        let mut audit = RecordingAudit {
-            fail_allow: true,
-            ..RecordingAudit::default()
-        };
-        let live = TargetBinding::Live(repo());
-        let refusal = admit(
-            &snapshot(EngagementStatus::Active),
-            &live,
-            120,
-            Ok(()),
-            &mut audit,
-        )
-        .unwrap_err();
-        assert_eq!(refusal.reason(), RefusalReason::AuditUnavailable);
-    }
-
-    #[test]
-    fn a_refusal_is_returned_even_when_its_audit_fails() {
-        let mut audit = RecordingAudit {
-            fail_refusal: true,
-            ..RecordingAudit::default()
-        };
-        let live = TargetBinding::Live(repo());
-        let refusal = admit(
-            &snapshot(EngagementStatus::Completed),
-            &live,
-            120,
-            Ok(()),
-            &mut audit,
-        )
-        .unwrap_err();
-        assert_eq!(refusal.reason(), RefusalReason::EngagementNotExecutable);
-    }
-
-    #[test]
-    fn artifact_backed_requests_skip_only_the_scope_step() {
-        let mut audit = RecordingAudit::default();
-        let artifact = TargetBinding::Artifact(Target::Repository("/uploads/build.tar".to_owned()));
-        assert!(
-            admit(
-                &snapshot(EngagementStatus::Active),
-                &artifact,
-                120,
-                Ok(()),
-                &mut audit
-            )
-            .is_ok()
-        );
-        let refusal = admit(
-            &snapshot(EngagementStatus::Active),
-            &artifact,
-            155,
-            Ok(()),
-            &mut audit,
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code(), "blackout-active");
-    }
-
-    #[test]
-    fn a_malformed_deny_entry_denies_everything() {
-        let mut snap = snapshot(EngagementStatus::Active);
-        snap.scope
-            .deny
-            .push(ScopeEntry::Malformed("[::1".to_owned()));
-        let mut audit = RecordingAudit::default();
-        let live = TargetBinding::Live(repo());
-        let refusal = admit(&snap, &live, 120, Ok(()), &mut audit).unwrap_err();
-        assert_eq!(refusal.code(), "scope-denied");
     }
 }

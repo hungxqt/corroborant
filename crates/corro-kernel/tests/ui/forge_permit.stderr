@@ -1,0 +1,15 @@
+error[E0624]: associated function `new` is private
+ --> tests/ui/forge_permit.rs:8:47
+  |
+8 |       let _permit: Permit<ScaAnalyze> = Permit::new(engagement, target, UtcTimestamp::EPOCH, 1);
+  |                                                 ^^^ private associated function
+  |
+ ::: src/permit.rs
+  |
+  | /     pub(crate) fn new(
+  | |         engagement: EngagementId,
+  | |         target: Target,
+  | |         admitted_at: UtcTimestamp,
+  | |         audit_seq: u64,
+  | |     ) -> Self {
+  | |_____________- private associated function defined here

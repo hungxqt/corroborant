@@ -67,6 +67,16 @@ impl RulesOfEngagement {
         self.tool_families.contains(family)
     }
 
+    /// The permitted tool families.
+    pub fn tool_families(&self) -> &BTreeSet<String> {
+        &self.tool_families
+    }
+
+    /// The blackouts.
+    pub fn blackouts(&self) -> &[Blackout] {
+        &self.blackouts
+    }
+
     /// Whether any blackout is active at `now`.
     pub fn active_blackout(&self, now: UtcTimestamp, skew: SkewTolerance) -> bool {
         self.blackouts

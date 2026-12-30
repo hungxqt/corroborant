@@ -1,0 +1,17 @@
+Corroborant acceptable use, version 1
+
+By accepting this text you confirm, for the boundary you are working in, that:
+
+1. You run Corroborant only against targets that you own or that you are
+   explicitly authorised in writing to assess, and only inside the scope,
+   time window and rules of engagement recorded in the engagement.
+2. You do not use Corroborant to gain unauthorised access to systems or data,
+   to disrupt services, or to evade detection or monitoring.
+3. You keep the evidence and audit records that Corroborant produces intact,
+   and you do not alter or delete them outside the retention rules.
+4. You handle findings, inventories and any secrets they reveal as
+   confidential information of the target's owner.
+5. You understand that every governed action is attributed to you in the
+   audit chain of this boundary.
+
+A new version of this text must be accepted again before any protected action.

@@ -1,0 +1,17 @@
+error[E0382]: use of moved value: `permit`
+ --> tests/ui/clone_permit.rs:7:9
+  |
+5 | fn twice(permit: Permit<ScaAnalyze>) {
+  |          ------ move occurs because `permit` has type `Permit<ScaAnalyze>`, which does not implement the `Copy` trait
+6 |     run(permit);
+  |         ------ value moved here
+7 |     run(permit);
+  |         ^^^^^^ value used here after move
+  |
+note: consider changing this parameter type in function `run` to borrow instead if owning the value isn't necessary
+ --> tests/ui/clone_permit.rs:3:17
+  |
+3 | fn run(_permit: Permit<ScaAnalyze>) {}
+  |    ---          ^^^^^^^^^^^^^^^^^^ this parameter takes ownership of the value
+  |    |
+  |    in this function

@@ -18,11 +18,14 @@ corro-model = { path = "crates/corro-model" }
 corro-plugin-sdk = { path = "crates/corro-plugin-sdk" }
 corro-store = { path = "crates/corro-store" }
 corro-store-conformance = { path = "crates/corro-store-conformance" }
+corro-store-sqlite = { path = "crates/corro-store-sqlite" }
 corro-testkit = { path = "crates/corro-testkit" }
 
 # External crates used by the scaffold. Later milestones add the rest of §5.2 here.
 clap = { version = "4.6.10", features = ["derive"] }
 blake3 = "1.8.9"
+# Authorisation policies only; the ipaddr, decimal and datetime extensions are not used.
+cedar-policy = { version = "4.16.0", default-features = false }
 csv = "1.4.0"
 cvss = "3.0.0"
 ed25519-dalek = "3.0.0"
@@ -41,9 +44,11 @@ tempfile = "3.27.0"
 thiserror = "2.0.27"
 tokio = "1.55.1"
 toml = "1.2.3"
+trybuild = "1.0.128"
 url = "2.5.9"
 # Guest binding for the wasm32 analyzer component only (synchronous, no async runtime).
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
+zeroize = "1.9.2"
 # Reading only: the deflate decoder through flate2 (rust backend), without the zopfli encoder.
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 

@@ -13,6 +13,7 @@ fn main() -> ExitCode {
     {
         ["layering"] => layering(),
         ["migrations-frozen"] => migrations_frozen(),
+        ["lint-sources"] => lint_sources(),
         ["schemas"] => schemas(),
         ["build-plugins", flags @ ..] if flags.iter().all(|flag| *flag == "--dev-key") => {
             build_plugins(xtask::plugins::Options {
@@ -20,9 +21,28 @@ fn main() -> ExitCode {
             })
         }
         _ => {
-            eprintln!("usage: cargo xtask <layering|migrations-frozen|schemas>");
+            eprintln!("usage: cargo xtask <layering|migrations-frozen|lint-sources|schemas>");
             eprintln!("       cargo xtask build-plugins [--dev-key]");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn lint_sources() -> ExitCode {
+    match xtask::sources::check(&root()) {
+        Ok(problems) if problems.is_empty() => {
+            println!("lint-sources: no forbidden calls in product sources");
+            ExitCode::SUCCESS
+        }
+        Ok(problems) => {
+            for problem in &problems {
+                eprintln!("error: {problem}");
+            }
+            ExitCode::from(1)
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
         }
     }
 }
