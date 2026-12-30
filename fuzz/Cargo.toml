@@ -14,12 +14,84 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
+corro-engine-sca = { path = "../crates/corro-engine-sca" }
 corro-model = { path = "../crates/corro-model" }
+corro-plugin-sdk = { path = "../crates/corro-plugin-sdk" }
 libfuzzer-sys = "0.4.13"
 
 [[bin]]
 name = "canon_decode"
 path = "fuzz_targets/canon_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_cargo_lock"
+path = "fuzz_targets/sca_parse_cargo_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_cargo_manifest"
+path = "fuzz_targets/sca_parse_cargo_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_npm_lock"
+path = "fuzz_targets/sca_parse_npm_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_npm_manifest"
+path = "fuzz_targets/sca_parse_npm_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_go_mod"
+path = "fuzz_targets/sca_parse_go_mod.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_go_sum"
+path = "fuzz_targets/sca_parse_go_sum.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_poetry_lock"
+path = "fuzz_targets/sca_parse_poetry_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_uv_lock"
+path = "fuzz_targets/sca_parse_uv_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_requirements"
+path = "fuzz_targets/sca_parse_requirements.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sca_parse_pyproject"
+path = "fuzz_targets/sca_parse_pyproject.rs"
 test = false
 doc = false
 bench = false

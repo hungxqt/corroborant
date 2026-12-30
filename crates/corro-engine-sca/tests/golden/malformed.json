@@ -1,0 +1,115 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-broken/go.mod"
+      ],
+      "name": "example.com/broken",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "go-h1:1r3fed7Di2e1dGeinWjo7dFtkEhgXeXLmuuWDzRQ0o8="
+      ],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-broken/go.mod"
+      ],
+      "name": "golang.org/x/sys",
+      "origin": "registry",
+      "version": "v0.21.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "requirements/requirements.txt"
+      ],
+      "name": "requests",
+      "origin": "registry",
+      "version": "2.32.3"
+    }
+  ],
+  "edges": [
+    [
+      0,
+      1
+    ]
+  ],
+  "gaps": [
+    {
+      "detail": "invalid TOML at line 6",
+      "path": "broken-cargo/Cargo.lock",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "Cargo.lock version 9 is not supported",
+      "path": "future-cargo/Cargo.lock",
+      "reason": "unsupported-format"
+    },
+    {
+      "detail": "poetry.lock lock-version 3.0 is not supported",
+      "path": "future-poetry/poetry.lock",
+      "reason": "unsupported-format"
+    },
+    {
+      "detail": "uv.lock version 2 is not supported",
+      "path": "future-uv/uv.lock",
+      "reason": "unsupported-format"
+    },
+    {
+      "detail": "line 5: `require` block is not closed",
+      "path": "go-broken/go.mod",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "line 6: malformed require directive",
+      "path": "go-broken/go.mod",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "line 2: malformed go.sum line",
+      "path": "go-broken/go.sum",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "line 3: malformed go.sum hash",
+      "path": "go-broken/go.sum",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "invalid JSON at line 5, column 3",
+      "path": "npm-manifest/package.json",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "invalid JSON at line 8, column 0",
+      "path": "npm-truncated/package-lock.json",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "lockfileVersion 1 is not supported; npm 7 or later writes version 2 or 3",
+      "path": "npm-v1/package-lock.json",
+      "reason": "unsupported-format"
+    },
+    {
+      "detail": "line 1: invalid --hash for `requests`",
+      "path": "requirements/requirements.txt",
+      "reason": "parse-error"
+    },
+    {
+      "detail": "line 2: the requirement cannot be parsed",
+      "path": "requirements/requirements.txt",
+      "reason": "parse-error"
+    }
+  ]
+}

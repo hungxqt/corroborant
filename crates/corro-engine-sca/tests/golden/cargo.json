@@ -1,0 +1,165 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:afc5b879e845bfcc4812d866d79f02e11edd07373b6ee766a93398f6e012f3e1"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "anyhow",
+      "origin": "registry",
+      "version": "1.0.86"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "cargo",
+      "locations": [],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "app",
+      "origin": "path",
+      "version": "0.1.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:36b20db390eab89cb4c34cad5da73e1df0d7f67a76d38669e998602b161e5203"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://index.crates.io/"
+      ],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "itoa",
+      "origin": "registry",
+      "version": "1.0.11"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "cargo",
+      "locations": [],
+      "lockfiles": [
+        "legacy/Cargo.lock"
+      ],
+      "name": "legacy",
+      "origin": "path",
+      "version": "0.1.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:37fc29779165b637afe74b2938e6fd681e5234e3d88db51b3e85f745aaf89325"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "legacy/Cargo.lock"
+      ],
+      "name": "libc",
+      "origin": "registry",
+      "version": "0.2.155"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:6558b2f2e6a5a671066b915b6cb251e9cea7ddd01a6ede9838ad356cdfacd3f4"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "serde",
+      "origin": "registry",
+      "version": "1.0.203"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:a14d25aec6952c1970c26a38b178889a0262060cc145c0eb1e2a0ee68e481bb1"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "serde_derive",
+      "origin": "registry",
+      "version": "1.0.203"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://git.example.com/acme/tool"
+      ],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "tool",
+      "origin": "git",
+      "version": "0.3.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "cargo",
+      "locations": [],
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "name": "util",
+      "origin": "path",
+      "version": "0.1.0"
+    }
+  ],
+  "edges": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      5
+    ],
+    [
+      1,
+      7
+    ],
+    [
+      1,
+      8
+    ],
+    [
+      3,
+      4
+    ],
+    [
+      5,
+      6
+    ],
+    [
+      7,
+      2
+    ]
+  ],
+  "gaps": []
+}

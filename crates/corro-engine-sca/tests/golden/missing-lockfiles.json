@@ -1,0 +1,134 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:9b9c8a27b3a7251a367f60b20df1b64d297f08373ae31bb29c9b7b9d4f076fb8"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "mono/Cargo.lock"
+      ],
+      "name": "cfg-if",
+      "origin": "registry",
+      "version": "1.0.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "cargo",
+      "locations": [],
+      "lockfiles": [
+        "mono/Cargo.lock"
+      ],
+      "name": "mono-app",
+      "origin": "path",
+      "version": "0.1.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "mono/package-lock.json"
+      ],
+      "name": "a",
+      "origin": "path",
+      "version": "1.0.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "mono/package-lock.json"
+      ],
+      "name": "mono",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-nodeps/go.mod"
+      ],
+      "name": "example.com/nodeps",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-svc/go.mod"
+      ],
+      "name": "example.com/unlocked",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-svc/go.mod"
+      ],
+      "name": "github.com/google/uuid",
+      "origin": "registry",
+      "version": "v1.6.0"
+    }
+  ],
+  "edges": [
+    [
+      1,
+      0
+    ],
+    [
+      5,
+      6
+    ]
+  ],
+  "gaps": [
+    {
+      "detail": "go.mod requires modules but no go.sum is beside it; checksums are unavailable",
+      "path": "go-svc/go.mod",
+      "reason": "missing-lockfile"
+    },
+    {
+      "detail": "Cargo.toml declares dependencies, but no Cargo.lock covers it",
+      "path": "mono/crates/other/Cargo.toml",
+      "reason": "missing-lockfile"
+    },
+    {
+      "detail": "package.json declares dependencies, but no package-lock.json or npm-shrinkwrap.json covers it",
+      "path": "mono/tools/b/package.json",
+      "reason": "missing-lockfile"
+    },
+    {
+      "detail": "pyproject.toml declares dependencies, but no poetry.lock, uv.lock or requirements*.txt covers it",
+      "path": "py/pyproject.toml",
+      "reason": "missing-lockfile"
+    },
+    {
+      "detail": "Cargo.toml declares dependencies, but no Cargo.lock covers it",
+      "path": "rust-tool/Cargo.toml",
+      "reason": "missing-lockfile"
+    },
+    {
+      "detail": "package.json declares dependencies, but no package-lock.json or npm-shrinkwrap.json covers it",
+      "path": "web/package.json",
+      "reason": "missing-lockfile"
+    }
+  ]
+}

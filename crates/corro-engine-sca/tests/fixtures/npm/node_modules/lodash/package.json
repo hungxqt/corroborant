@@ -1,0 +1,7 @@
+{
+  "name": "lodash",
+  "version": "4.17.21",
+  "dependencies": {
+    "not-locked-here": "^1.0.0"
+  }
+}

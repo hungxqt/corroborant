@@ -1,0 +1,8 @@
+github.com/acme/fork v1.4.2 h1:zYoyGkZXBBWr/oyVSfJQrZqF1yBS+vw2nz87tSQCmOo=
+github.com/acme/fork v1.4.2/go.mod h1:iHgxQWvvASrAWbGpwHnhgW5Q026hb6tkQspHE9Lu3Zo=
+github.com/google/uuid v1.6.0 h1:4sjXkCRWKhsbM/O9PxN3XXsjDvPcMPMhI1zRaVShwnM=
+github.com/google/uuid v1.6.0/go.mod h1:VFftWMMEyF2Y2DD7mDuan7PUCI59SxiwBu/U0oMRib8=
+github.com/upstream/lib v1.4.0/go.mod h1:1r3fed7Di2e1dGeinWjo7dFtkEhgXeXLmuuWDzRQ0o8=
+golang.org/x/text v0.16.0 h1:GfC+Yl6TL34timT49OIWLDOgG/4ZueMdTZkeKaO4G4U=
+golang.org/x/text v0.16.0/go.mod h1:vAthO4xxjnoh+VyrxeA1l+ZpJ83MUk2LdRapuysFgzE=
+gopkg.in/yaml.v3 v3.0.1 h1:p6dwiiJQcb1TqwxmZL/UofaQxMokExc1DDlF+2dgp4I=

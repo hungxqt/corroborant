@@ -1,0 +1,4 @@
+attrs==23.2.0 --hash=sha256:6a26a925466bec5c7fbacf1f0934b9d3ac1afef859fd33540251f9d1dfed6756
+idna==3.7 \
+    --hash=sha256:0bf4156adcc6908a3ca430ebf68fd3d5d2c5cc11756a0cda4c467ff8d0bfebcb \
+    --hash=sha256:493b166aaa1dfc7bd410edeedfe6c037a3410d033385b2fed2483b6670a77e40

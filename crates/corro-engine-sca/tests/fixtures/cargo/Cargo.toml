@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["crates/app", "crates/util"]
+
+[workspace.dependencies]
+serde = { version = "1.0.203", features = ["derive"] }

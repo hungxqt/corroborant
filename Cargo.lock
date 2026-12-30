@@ -272,6 +272,8 @@ name = "corro-engine-sca"
 version = "0.0.0"
 dependencies = [
  "corro-plugin-sdk",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

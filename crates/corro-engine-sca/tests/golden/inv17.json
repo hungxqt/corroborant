@@ -1,0 +1,218 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:9b9c8a27b3a7251a367f60b20df1b64d297f08373ae31bb29c9b7b9d4f076fb8"
+      ],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "rust-a/Cargo.lock",
+        "rust-b/Cargo.lock"
+      ],
+      "name": "cfg-if",
+      "origin": "registry",
+      "version": "1.0.0"
+    },
+    {
+      "checksum_withheld": true,
+      "checksums": [],
+      "ecosystem": "cargo",
+      "locations": [
+        "https://github.com/rust-lang/crates.io-index"
+      ],
+      "lockfiles": [
+        "rust-a/Cargo.lock",
+        "rust-b/Cargo.lock"
+      ],
+      "name": "libc",
+      "origin": "registry",
+      "version": "0.2.155"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:0d494da303b7fd24fa38bfed6cdd25eef1a1873f615a52ebf68864445977abc3e1c63bd4ac4ffa81d9cb590f122152192cb67a94732dcd51dbdf92de8a24c91e"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/debug/-/debug-4.3.5.tgz"
+      ],
+      "lockfiles": [
+        "web-a/package-lock.json"
+      ],
+      "name": "debug",
+      "origin": "registry",
+      "version": "4.3.5"
+    },
+    {
+      "checksum_withheld": true,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+      ],
+      "lockfiles": [
+        "web-a/package-lock.json",
+        "web-b/package-lock.json"
+      ],
+      "name": "is-number",
+      "origin": "registry",
+      "version": "7.0.0"
+    },
+    {
+      "checksum_withheld": true,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"
+      ],
+      "lockfiles": [
+        "web-a/package-lock.json"
+      ],
+      "name": "ms",
+      "origin": "registry",
+      "version": "2.1.3"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "web-a/package-lock.json"
+      ],
+      "name": "web-a",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "web-b/package-lock.json"
+      ],
+      "name": "web-b",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-a/go.mod"
+      ],
+      "name": "example.com/a",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-b/go.mod"
+      ],
+      "name": "example.com/b",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": true,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-a/go.mod",
+        "go-b/go.mod"
+      ],
+      "name": "golang.org/x/sys",
+      "origin": "registry",
+      "version": "v0.21.0"
+    },
+    {
+      "checksum_withheld": true,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go-a/go.mod"
+      ],
+      "name": "golang.org/x/text",
+      "origin": "registry",
+      "version": "v0.16.0"
+    },
+    {
+      "checksum_withheld": true,
+      "checksums": [],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "py-a/poetry.lock",
+        "py-b/requirements.txt"
+      ],
+      "name": "attrs",
+      "origin": "registry",
+      "version": "23.2.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:0bf4156adcc6908a3ca430ebf68fd3d5d2c5cc11756a0cda4c467ff8d0bfebcb",
+        "sha256:493b166aaa1dfc7bd410edeedfe6c037a3410d033385b2fed2483b6670a77e40"
+      ],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "py-a/poetry.lock",
+        "py-b/requirements.txt"
+      ],
+      "name": "idna",
+      "origin": "registry",
+      "version": "3.7"
+    }
+  ],
+  "edges": [
+    [
+      2,
+      4
+    ],
+    [
+      5,
+      2
+    ],
+    [
+      5,
+      3
+    ],
+    [
+      5,
+      4
+    ],
+    [
+      6,
+      3
+    ],
+    [
+      7,
+      9
+    ],
+    [
+      7,
+      10
+    ],
+    [
+      8,
+      9
+    ]
+  ],
+  "gaps": []
+}

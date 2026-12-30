@@ -1,0 +1,38 @@
+{
+  "name": "web-a",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "web-a",
+      "dependencies": {
+        "is-number": "^7.0.0",
+        "ms": "^2.1.3",
+        "debug": "^4.3.5"
+      }
+    },
+    "node_modules/debug": {
+      "version": "4.3.5",
+      "resolved": "https://registry.npmjs.org/debug/-/debug-4.3.5.tgz",
+      "integrity": "sha512-DUlNowO3/ST6OL/tbN0l7vGhhz9hWlLr9ohkRFl3q8PhxjvUrE/6gdnLWQ8SIVIZLLZ6lHMtzVHb35LeiiTJHg==",
+      "dependencies": {
+        "ms": "2.1.3"
+      }
+    },
+    "node_modules/debug/node_modules/ms": {
+      "version": "2.1.3",
+      "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+      "integrity": "sha512-hb+xdro+MNNSQ28klZnt8k+t3BNgjMEp2ZYgQHhdvt38M8AWPRRhBItOpj+hgPVbcBJHb2u84m4Y6wkyyS6xow=="
+    },
+    "node_modules/is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-xSpRFW94KFFAVI+/KdsReGBh6KzY/Y8SpJe5GBaNfmt4U6J4sQq2m5MVQjbiJP2enhSloCA6nx/9dFTGXYaN0Q=="
+    },
+    "node_modules/ms": {
+      "version": "2.1.3",
+      "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+      "integrity": "sha512-AhhqqiiVvmtZONU7SaiGfIWZPlX/xP8sMSvP9tZBFN57KrF9enaFkrdkGEm4A8Sd9DCuoj+AXH/gqQOXT4Pcxg=="
+    }
+  }
+}

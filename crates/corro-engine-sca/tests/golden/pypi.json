@@ -1,0 +1,213 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:475beb2327ffa4d028bf1e79d9a17e9a66f560b6827e6c314bfa31ac4b5a8f63",
+        "sha256:e4dc8bd01bf05fe7957a499788150095ef1a8a56bb601a9f569fc3b65ac9e7da"
+      ],
+      "ecosystem": "pypi",
+      "locations": [
+        "https://pypi.org/simple"
+      ],
+      "lockfiles": [
+        "uv-workspace/uv.lock"
+      ],
+      "name": "attrs",
+      "origin": "registry",
+      "version": "23.2.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:7486ef91560ec8a1c13bc97b217b3108229f1a907898e494f250a26dde53dd9c",
+        "sha256:7aac1d1caf491413e0f8294a05c6bee9803230919144c2c2305af1a095031b72"
+      ],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "pip-app/requirements-base.txt",
+        "poetry-app/poetry.lock"
+      ],
+      "name": "certifi",
+      "origin": "registry",
+      "version": "2024.7.4"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:522836119b7383b214ab374ea35d65a3857b18f88d806dc194604eb7adeba31f",
+        "sha256:79bd720a93b05043b30d7c6a9f3e1baeb6fc540fcef9e767034fb79fe298fc2c"
+      ],
+      "ecosystem": "pypi",
+      "locations": [
+        "https://pypi.org/simple"
+      ],
+      "lockfiles": [
+        "poetry-app/poetry.lock",
+        "uv-workspace/uv.lock"
+      ],
+      "name": "click",
+      "origin": "registry",
+      "version": "8.1.7"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "pypi",
+      "locations": [
+        "packages/core"
+      ],
+      "lockfiles": [
+        "uv-workspace/uv.lock"
+      ],
+      "name": "core",
+      "origin": "path",
+      "version": "0.2.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:918170cf35bb29905112f7166ed7dc28b2682d2aa17f47eb3ecee3e1d434592b",
+        "sha256:e442808b6b47a86be808220a9b26344b6a92e607841b05629c47928c93dd2684"
+      ],
+      "ecosystem": "pypi",
+      "locations": [
+        "https://pypi.org/simple"
+      ],
+      "lockfiles": [
+        "pip-app/requirements.txt",
+        "uv-workspace/uv.lock"
+      ],
+      "name": "flask",
+      "origin": "registry",
+      "version": "3.0.3"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:0bf4156adcc6908a3ca430ebf68fd3d5d2c5cc11756a0cda4c467ff8d0bfebcb",
+        "sha256:493b166aaa1dfc7bd410edeedfe6c037a3410d033385b2fed2483b6670a77e40"
+      ],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "pip-app/requirements.txt",
+        "poetry-app/poetry.lock"
+      ],
+      "name": "idna",
+      "origin": "registry",
+      "version": "3.7"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "pypi",
+      "locations": [
+        "https://git.example.com/acme/internal-utils.git"
+      ],
+      "lockfiles": [
+        "poetry-app/poetry.lock"
+      ],
+      "name": "internal-utils",
+      "origin": "git",
+      "version": "0.5.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:bd0c80ddb748e530fc1c4dec6b66909a820f246d37f72b3461438ce1fcd8a30a",
+        "sha256:d3661b32ef71c53e839964f1652bec8ac7b30a882a656a9e5055bbd4043b48f1"
+      ],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "pip-app/requirements.txt",
+        "poetry-app/poetry.lock"
+      ],
+      "name": "requests",
+      "origin": "registry",
+      "version": "2.32.3"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "pypi",
+      "locations": [
+        "."
+      ],
+      "lockfiles": [
+        "uv-workspace/uv.lock"
+      ],
+      "name": "service",
+      "origin": "path",
+      "version": "1.0.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha256:5268dc8aee11699a9e7f72572e219fb4b149cfb08ac70e4446053522338815d7",
+        "sha256:a0f4bb623fe54579e5f949c5a4d1866b4ed9927f06c2497d8dd2a7f786d3040f"
+      ],
+      "ecosystem": "pypi",
+      "locations": [],
+      "lockfiles": [
+        "poetry-app/poetry.lock"
+      ],
+      "name": "urllib3",
+      "origin": "registry",
+      "version": "2.2.2"
+    }
+  ],
+  "edges": [
+    [
+      3,
+      0
+    ],
+    [
+      4,
+      2
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      7,
+      5
+    ],
+    [
+      7,
+      9
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      8,
+      3
+    ],
+    [
+      8,
+      4
+    ]
+  ],
+  "gaps": [
+    {
+      "detail": "line 3: included file `requirements-missing.txt` was not analysed",
+      "path": "pip-app/requirements.txt",
+      "reason": "missing-lockfile"
+    },
+    {
+      "detail": "line 10: `urllib3` is not pinned with `==`",
+      "path": "pip-app/requirements.txt",
+      "reason": "unpinned-version"
+    },
+    {
+      "detail": "line 12: an editable requirement is not pinned to a version",
+      "path": "pip-app/requirements.txt",
+      "reason": "unpinned-version"
+    }
+  ]
+}

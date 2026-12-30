@@ -1,0 +1,144 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go.mod"
+      ],
+      "name": "example.com/shop",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "tools/go.mod"
+      ],
+      "name": "example.com/shop/tools",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "go-h1:zYoyGkZXBBWr/oyVSfJQrZqF1yBS+vw2nz87tSQCmOo="
+      ],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go.mod"
+      ],
+      "name": "github.com/acme/fork",
+      "origin": "registry",
+      "version": "v1.4.2"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "go-h1:4sjXkCRWKhsbM/O9PxN3XXsjDvPcMPMhI1zRaVShwnM="
+      ],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go.mod"
+      ],
+      "name": "github.com/google/uuid",
+      "origin": "registry",
+      "version": "v1.6.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [
+        "./third_party/errors"
+      ],
+      "lockfiles": [
+        "go.mod"
+      ],
+      "name": "github.com/pkg/errors",
+      "origin": "path",
+      "version": null
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "tools/go.mod"
+      ],
+      "name": "golang.org/x/sys",
+      "origin": "registry",
+      "version": "v0.21.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "go-h1:GfC+Yl6TL34timT49OIWLDOgG/4ZueMdTZkeKaO4G4U="
+      ],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go.mod"
+      ],
+      "name": "golang.org/x/text",
+      "origin": "registry",
+      "version": "v0.16.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "go-h1:p6dwiiJQcb1TqwxmZL/UofaQxMokExc1DDlF+2dgp4I="
+      ],
+      "ecosystem": "go",
+      "locations": [],
+      "lockfiles": [
+        "go.mod"
+      ],
+      "name": "gopkg.in/yaml.v3",
+      "origin": "registry",
+      "version": "v3.0.1"
+    }
+  ],
+  "edges": [
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      3
+    ],
+    [
+      0,
+      4
+    ],
+    [
+      0,
+      6
+    ],
+    [
+      1,
+      5
+    ]
+  ],
+  "gaps": [
+    {
+      "detail": "go.sum has no go.mod beside it, so the selected versions are unknown",
+      "path": "orphan/go.sum",
+      "reason": "unsupported-format"
+    },
+    {
+      "detail": "go.mod requires modules but no go.sum is beside it; checksums are unavailable",
+      "path": "tools/go.mod",
+      "reason": "missing-lockfile"
+    }
+  ]
+}

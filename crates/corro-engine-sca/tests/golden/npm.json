@@ -1,0 +1,241 @@
+{
+  "components": [
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:92d48d3926f4e1d3da793d8eef6646217655fa939bda3df99199799ab75c531b3fab65a3a499ef384354b753bc596be3aa74334c0c5d25388ca104c9c298bf91"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/@babel/runtime/-/runtime-7.24.7.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "@babel/runtime",
+      "origin": "registry",
+      "version": "7.24.7"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "@web/ui",
+      "origin": "path",
+      "version": "0.4.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:47a1b95b6d1d78456decb5a08d68cc8d2fe1ad57aaca17e887ec68b3f4d85c8713522e81a4110c38b25fac6cf5afac496e483c64d95acf187f8332525bd12dd7"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://cdn.example.com/chalk-5.3.0.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "chalk",
+      "origin": "url",
+      "version": "5.3.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:0d494da303b7fd24fa38bfed6cdd25eef1a1873f615a52ebf68864445977abc3e1c63bd4ac4ffa81d9cb590f122152192cb67a94732dcd51dbdf92de8a24c91e"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/debug/-/debug-4.3.5.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "debug",
+      "origin": "registry",
+      "version": "4.3.5"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:c52a51156f78285140548fbf29db11786061e8acd8fd8f12a497b918168d7e6b7853a278b10ab69b93154236e224fd9e9e14a5a0203a9f1ffd7454c65d868dd1"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+      ],
+      "lockfiles": [
+        "legacy/npm-shrinkwrap.json"
+      ],
+      "name": "is-number",
+      "origin": "registry",
+      "version": "7.0.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:6373dc9c5f5acddcb799fd30fbca14d0f21bce2709322c79cfd3a3faad5e03ff8605838cec17c7d8bdf0a9bfa018c1464439644669ab5cc82836524a0c46c1ac"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "left-pad",
+      "origin": "registry",
+      "version": "1.3.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [
+        "git+ssh://github.com/example/left-pad.git"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "left-pad",
+      "origin": "git",
+      "version": "1.3.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "legacy/npm-shrinkwrap.json"
+      ],
+      "name": "legacy-tool",
+      "origin": "path",
+      "version": "0.9.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:307f775a6ed1dd4ee3489ffc8509914787805ba099d6fca2ded9f79e18c3750af1f06e5d5cb9a952d7ba21371ec318b001381c31f062563f88e43eb385d0b474"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "lodash",
+      "origin": "registry",
+      "version": "4.17.21"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:85bfb176ba3e30d352436f249599edf24faddc13608cc129d9962040785dbeddfc33c0163d1461048b4ea63fa180f55b7012476f6bbce26e18eb0932c92eb1a3"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/ms/-/ms-2.0.0.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "ms",
+      "origin": "registry",
+      "version": "2.0.0"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:02186aaa2895be6b5938d53b49a8867c85993e55ffc4ff2c312bcff6d64114de7b2ab17d7a768592b7641849b803c49df430aea23f805c7fe0a903974f83dcc6"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "ms",
+      "origin": "registry",
+      "version": "2.1.3"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [
+        "sha512:2d404b1694ff271151b15f7d2e90664984750bd63b361ee3d1462ca036c54950c21aa0ee034f70519fdc5ea6fabfa63e18bb1b3f45dce43f310a338eaa2cc381"
+      ],
+      "ecosystem": "npm",
+      "locations": [
+        "https://registry.npmjs.org/regenerator-runtime/-/regenerator-runtime-0.14.1.tgz"
+      ],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "regenerator-runtime",
+      "origin": "registry",
+      "version": "0.14.1"
+    },
+    {
+      "checksum_withheld": false,
+      "checksums": [],
+      "ecosystem": "npm",
+      "locations": [],
+      "lockfiles": [
+        "package-lock.json"
+      ],
+      "name": "web",
+      "origin": "path",
+      "version": "1.2.0"
+    }
+  ],
+  "edges": [
+    [
+      0,
+      11
+    ],
+    [
+      1,
+      9
+    ],
+    [
+      3,
+      10
+    ],
+    [
+      7,
+      4
+    ],
+    [
+      12,
+      0
+    ],
+    [
+      12,
+      2
+    ],
+    [
+      12,
+      3
+    ],
+    [
+      12,
+      5
+    ],
+    [
+      12,
+      6
+    ],
+    [
+      12,
+      8
+    ]
+  ],
+  "gaps": []
+}

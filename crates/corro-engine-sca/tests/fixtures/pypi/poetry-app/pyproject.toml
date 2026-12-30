@@ -1,0 +1,15 @@
+[tool.poetry]
+name = "poetry-app"
+version = "0.1.0"
+description = "Example service locked with Poetry."
+authors = ["Example <dev@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+requests = "^2.32"
+click = "^8.1"
+internal-utils = { git = "https://git.example.com/acme/internal-utils.git", tag = "v0.5.0" }
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

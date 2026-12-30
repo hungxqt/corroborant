@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 corro-plugin-sdk.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

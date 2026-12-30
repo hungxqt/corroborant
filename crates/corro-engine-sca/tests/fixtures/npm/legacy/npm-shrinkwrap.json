@@ -1,0 +1,30 @@
+{
+  "name": "legacy-tool",
+  "version": "0.9.0",
+  "lockfileVersion": 2,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "legacy-tool",
+      "version": "0.9.0",
+      "dependencies": {
+        "is-number": "^7.0.0"
+      }
+    },
+    "node_modules/is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-xSpRFW94KFFAVI+/KdsReGBh6KzY/Y8SpJe5GBaNfmt4U6J4sQq2m5MVQjbiJP2enhSloCA6nx/9dFTGXYaN0Q==",
+      "engines": {
+        "node": ">=0.12.0"
+      }
+    }
+  },
+  "dependencies": {
+    "is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-xSpRFW94KFFAVI+/KdsReGBh6KzY/Y8SpJe5GBaNfmt4U6J4sQq2m5MVQjbiJP2enhSloCA6nx/9dFTGXYaN0Q=="
+    }
+  }
+}
