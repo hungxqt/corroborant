@@ -7,6 +7,7 @@ pub mod audit;
 pub mod aup;
 pub mod authz;
 pub mod engagement;
+pub mod evidence;
 pub mod gate;
 pub mod identity;
 pub mod permit;
