@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use corro_advisory::affected::{UndecidedReason, Verdict};
 use corro_advisory::matching::{AdvisoryMatch, MatchStatus, SourcedRating, match_component};
 use corro_advisory::osv::{Affected, Event, OsvRecord, Package, Range, RangeKind, Severity};
-use corro_model::{Ecosystem, Purl};
+use corro_model::{Ecosystem, Purl, UtcTimestamp};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{select, subsequence};
@@ -61,7 +61,8 @@ fn record() -> impl Strategy<Value = OsvRecord> {
         .prop_map(
             |(id, aliases, modified, ranges, versions, name, vectors)| OsvRecord {
                 id: id.into(),
-                modified: modified.into(),
+                modified: UtcTimestamp::parse_lenient(modified)
+                    .unwrap_or_else(|e| panic!("{modified}: {e}")),
                 withdrawn: None,
                 aliases: aliases.into_iter().map(str::to_owned).collect(),
                 severity: vectors
@@ -95,7 +96,7 @@ type Summary = (
     Vec<String>,
     MatchStatus,
     Vec<String>,
-    Vec<(String, String)>,
+    Vec<(String, UtcTimestamp)>,
     Option<SourcedRating>,
 );
 

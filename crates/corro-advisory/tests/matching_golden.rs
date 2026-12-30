@@ -85,7 +85,7 @@ fn every_revision_counts_even_when_a_later_one_narrows_the_range() {
     let component = purl(Ecosystem::Npm, "left-widget", "1.8.0");
     let newest_only: Vec<&OsvRecord> = records
         .iter()
-        .filter(|r| r.id != "GHSA-bbbb-0002-0002" || r.modified.starts_with("2026-06"))
+        .filter(|r| r.id != "GHSA-bbbb-0002-0002" || r.modified.to_string().starts_with("2026-06"))
         .collect();
     assert!(match_component(&component, newest_only).is_empty());
     let all = match_component(&component, &records);

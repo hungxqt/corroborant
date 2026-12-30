@@ -4,6 +4,7 @@
 //! fails is quarantined by the importer. Fields that are not modelled here are ignored by this
 //! view; the catalogue stores the whole document.
 
+use corro_model::UtcTimestamp;
 use serde::{Deserialize, Deserializer};
 
 /// Longest advisory identifier or alias accepted, in bytes.
@@ -14,8 +15,8 @@ pub const MAX_ID_LEN: usize = 128;
 pub struct OsvRecord {
     /// Advisory identifier (`GHSA-…`, `RUSTSEC-…`, `CVE-…`).
     pub id: String,
-    /// The `modified` timestamp, as written in the record (RFC 3339).
-    pub modified: String,
+    /// The `modified` timestamp (RFC 3339 in the record, normalised to UTC).
+    pub modified: UtcTimestamp,
     /// The `withdrawn` timestamp, when present. P0 has no retraction path (INV-19), so
     /// matching does not read it.
     pub withdrawn: Option<String>,
@@ -148,9 +149,9 @@ pub enum OsvError {
         /// Index in `aliases`.
         index: usize,
     },
-    /// `modified` is empty.
-    #[error("record {id}: modified is empty")]
-    MissingModified {
+    /// `modified` is missing or not an RFC 3339 date-time.
+    #[error("record {id}: modified is not an RFC 3339 date-time")]
+    InvalidModified {
         /// Record identifier.
         id: String,
     },
@@ -317,9 +318,9 @@ impl RawRecord {
         if let Some(index) = self.aliases.iter().position(|alias| !is_valid_id(alias)) {
             return Err(OsvError::InvalidAlias { id, index });
         }
-        if self.modified.is_empty() {
-            return Err(OsvError::MissingModified { id });
-        }
+        let Ok(modified) = UtcTimestamp::parse_lenient(&self.modified) else {
+            return Err(OsvError::InvalidModified { id });
+        };
         let severity = validate_severity(&id, self.severity)?;
         let mut affected = Vec::with_capacity(self.affected.len());
         for (index, entry) in self.affected.into_iter().enumerate() {
@@ -327,7 +328,7 @@ impl RawRecord {
         }
         Ok(OsvRecord {
             id,
-            modified: self.modified,
+            modified,
             withdrawn: self.withdrawn,
             aliases: self.aliases,
             severity,
@@ -472,7 +473,7 @@ mod tests {
     fn parses_the_fields_matching_reads() {
         let record = OsvRecord::from_json(RECORD.as_bytes()).unwrap();
         assert_eq!(record.id, "GHSA-aaaa-bbbb-cccc");
-        assert_eq!(record.modified, "2026-11-02T10:00:00Z");
+        assert_eq!(record.modified.to_string(), "2026-11-02T10:00:00.000000Z");
         assert_eq!(record.aliases, ["CVE-2026-0001"]);
         assert_eq!(record.severity[0].kind, "CVSS_V3");
         let affected = &record.affected[0];
@@ -538,7 +539,7 @@ mod tests {
             OsvRecord::from_json(&with(|v| {
                 v.as_object_mut().unwrap().remove("modified");
             })),
-            Err(OsvError::MissingModified { .. })
+            Err(OsvError::InvalidModified { .. })
         ));
         assert!(matches!(
             OsvRecord::from_json(&with(|v| v["affected"][0]["package"]["name"] = "".into())),

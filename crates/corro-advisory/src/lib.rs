@@ -6,6 +6,7 @@ pub mod alias;
 pub mod date;
 pub mod document;
 pub mod epss;
+pub mod import;
 pub mod input;
 pub mod kev;
 pub mod matching;

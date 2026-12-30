@@ -56,13 +56,13 @@ pub fn rank_input(
     let advisory_revision = finding
         .matched
         .cvss()
-        .map(|sourced| (sourced.record_id.as_str(), sourced.modified.as_str()))
+        .map(|sourced| (sourced.record_id.as_str(), sourced.modified))
         .or_else(|| {
             finding
                 .matched
                 .affected_revisions()
                 .first()
-                .map(|(id, modified)| (id.as_str(), modified.as_str()))
+                .map(|(id, modified)| (id.as_str(), *modified))
         })
         .map(|(id, modified)| format!("{id}@{modified}"));
     RankInput {

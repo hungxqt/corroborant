@@ -187,20 +187,23 @@ mod tests {
 
     #[test]
     fn problems_are_classified() {
-        let repeated = r#"{"id": "A-1", "modified": "x",
+        let repeated = r#"{"id": "A-1", "modified": "2026-01-01T00:00:00Z",
             "database_specific": {"k": 1, "k": 2}}"#;
         let problem = OsvDocument::parse(repeated.as_bytes()).unwrap_err();
         assert_eq!(problem.code(), "invalid-json");
-        let fraction = r#"{"id": "A-1", "modified": "x", "database_specific": {"cvss": 7.5}}"#;
+        let fraction = r#"{"id": "A-1", "modified": "2026-01-01T00:00:00Z", "database_specific": {"cvss": 7.5}}"#;
         let problem = OsvDocument::parse(fraction.as_bytes()).unwrap_err();
         assert_eq!(
             problem,
             DocumentProblem::NotCanonical(CanonError::NonIntegerNumber)
         );
         assert_eq!(problem.code(), "not-canonical");
-        let invalid = r#"{"id": "A 1", "modified": "x"}"#;
+        let invalid = r#"{"id": "A-1", "modified": "yesterday"}"#;
         let problem = OsvDocument::parse(invalid.as_bytes()).unwrap_err();
-        assert_eq!(problem, DocumentProblem::Record(OsvError::InvalidId));
+        assert_eq!(
+            problem,
+            DocumentProblem::Record(OsvError::InvalidModified { id: "A-1".into() })
+        );
         assert_eq!(problem.code(), "invalid-record");
         assert_eq!(
             OsvDocument::parse(b"{} trailing").unwrap_err().code(),

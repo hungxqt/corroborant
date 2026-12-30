@@ -11,7 +11,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use corro_model::{Ecosystem, Purl};
+use corro_model::{Ecosystem, Purl, UtcTimestamp};
 
 use crate::affected::{UndecidedReason, Verdict, assess};
 use crate::alias::{AliasGraph, AliasGroup, compare_ids};
@@ -45,7 +45,7 @@ pub struct AdvisoryMatch {
     status: MatchStatus,
     reasons: BTreeSet<UndecidedReason>,
     records: Vec<String>,
-    affected_revisions: Vec<(String, String)>,
+    affected_revisions: Vec<(String, UtcTimestamp)>,
     cvss: Option<SourcedRating>,
 }
 
@@ -57,7 +57,7 @@ pub struct SourcedRating {
     /// Identifier of the record that carries the vector.
     pub record_id: String,
     /// `modified` of that record revision.
-    pub modified: String,
+    pub modified: UtcTimestamp,
 }
 
 impl SourcedRating {
@@ -67,7 +67,7 @@ impl SourcedRating {
         self.rating
             .preference(&other.rating)
             .then_with(|| compare_ids(&other.record_id, &self.record_id))
-            .then_with(|| other.modified.as_bytes().cmp(self.modified.as_bytes()))
+            .then_with(|| other.modified.cmp(&self.modified))
     }
 
     fn best(left: Option<Self>, right: Option<Self>) -> Option<Self> {
@@ -109,8 +109,8 @@ impl AdvisoryMatch {
     }
 
     /// The revisions that say the component is affected, as (record id, `modified`), in winner
-    /// order of the records and text order of `modified`; empty when undecided.
-    pub fn affected_revisions(&self) -> &[(String, String)] {
+    /// order of the records and time order of `modified`; empty when undecided.
+    pub fn affected_revisions(&self) -> &[(String, UtcTimestamp)] {
         &self.affected_revisions
     }
 
@@ -180,7 +180,7 @@ pub fn match_component<'a>(
         .map(|rating| SourcedRating {
             rating,
             record_id: record.id.clone(),
-            modified: record.modified.clone(),
+            modified: record.modified,
         });
         let verdict = Verdict::union_all(
             entries
@@ -189,7 +189,7 @@ pub fn match_component<'a>(
         );
         let state = states.entry(record.id.as_str()).or_default();
         if verdict == Verdict::Affected {
-            state.affected_revisions.insert(record.modified.clone());
+            state.affected_revisions.insert(record.modified);
         }
         state.verdict = std::mem::replace(&mut state.verdict, Verdict::NotAffected).union(verdict);
         state.rating = SourcedRating::best(state.rating.take(), rating);
@@ -218,7 +218,7 @@ pub fn match_component<'a>(
                     state
                         .affected_revisions
                         .iter()
-                        .map(|modified| ((*id).clone(), modified.clone()))
+                        .map(|modified| ((*id).clone(), *modified))
                 })
                 .collect();
             let (status, reasons) = match verdict {
@@ -242,7 +242,7 @@ pub fn match_component<'a>(
 #[derive(Default)]
 struct RecordState {
     verdict: Verdict,
-    affected_revisions: BTreeSet<String>,
+    affected_revisions: BTreeSet<UtcTimestamp>,
     rating: Option<SourcedRating>,
 }
 /// A coverage gap raised by matching.
