@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.9.3",
+  "id": "GHSA-bbbb-0002-0002",
+  "modified": "2026-01-10T00:00:00Z",
+  "aliases": [],
+  "summary": "Prototype pollution in left-widget",
+  "affected": [
+    {
+      "package": {"ecosystem": "npm", "name": "left-widget"},
+      "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}]
+    }
+  ]
+}

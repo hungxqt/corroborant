@@ -1,0 +1,23 @@
+crates.io acme-parser 1.1.0:
+  affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001]
+crates.io acme-parser 1.1.9:
+  affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001]
+crates.io acme-parser 1.2.0: none
+npm left-widget 1.8.0:
+  affected GHSA-bbbb-0002-0002 withheld=[] records=[GHSA-bbbb-0002-0002]
+npm left-widget 2.0.0: none
+npm odd-pkg 1.0.0:
+  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] reasons=[unknown-range-type]
+Go example.com/mod v1.4.1:
+  affected CVE-2026-1003 withheld=[GHSA-cccc-0003-0003,GO-2026-0003] records=[GO-2026-0003]
+Go example.com/mod v1.5.0:
+  undecided CVE-2026-1003 withheld=[GHSA-cccc-0003-0003,GO-2026-0003] records=[GO-2026-0003] reasons=[git-range]
+PyPI data-tool 1.0.0:
+  affected CVE-2026-1004 withheld=[PYSEC-2026-4] records=[PYSEC-2026-4]
+  affected OSV-2026-5 withheld=[] records=[OSV-2026-5]
+PyPI data-tool 2.9:
+  affected CVE-2026-1004 withheld=[PYSEC-2026-4] records=[PYSEC-2026-4]
+  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] reasons=[git-range]
+PyPI data-tool 3.0:
+  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] reasons=[git-range]
+PyPI unrelated 1.0: none

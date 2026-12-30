@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.9.3",
+  "id": "OSV-2026-5",
+  "modified": "2026-05-02T00:00:00Z",
+  "summary": "Issue in odd-pkg described with a range type the schema does not define",
+  "affected": [
+    {
+      "package": {"ecosystem": "npm", "name": "odd-pkg"},
+      "ranges": [{"type": "CALVER", "events": [{"introduced": "2020.1.0"}]}]
+    },
+    {
+      "package": {"ecosystem": "PyPI", "name": "data-tool"},
+      "ranges": [
+        {
+          "type": "GIT",
+          "repo": "https://example.invalid/data-tool",
+          "events": [{"introduced": "0000000000000000000000000000000000000003"}]
+        }
+      ],
+      "versions": ["1.0"]
+    }
+  ]
+}

@@ -1,6 +1,11 @@
 //! Advisory catalogue (OSV, KEV, EPSS), version comparison and matching.
 //! Milestone M6 adds import, sync and matching.
 
+pub mod affected;
+pub mod alias;
+pub mod catalogue;
+pub mod matching;
+pub mod osv;
 pub mod version;
 
 use corro_model::Ecosystem;

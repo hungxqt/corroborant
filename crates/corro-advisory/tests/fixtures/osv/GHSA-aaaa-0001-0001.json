@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.9.3",
+  "id": "GHSA-aaaa-0001-0001",
+  "modified": "2026-03-02T00:00:00Z",
+  "aliases": ["CVE-2026-1001"],
+  "summary": "Out-of-bounds read in acme-parser",
+  "affected": [
+    {
+      "package": {"ecosystem": "crates.io", "name": "acme-parser"},
+      "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.1.5"}]}]
+    }
+  ]
+}

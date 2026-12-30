@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.9.3",
+  "id": "GO-2026-0003",
+  "modified": "2026-04-01T00:00:00Z",
+  "aliases": ["CVE-2026-1003", "GHSA-cccc-0003-0003"],
+  "summary": "Request smuggling in example.com/mod",
+  "affected": [
+    {
+      "package": {"ecosystem": "Go", "name": "example.com/mod"},
+      "ranges": [
+        {"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "1.4.2"}]},
+        {
+          "type": "GIT",
+          "repo": "https://example.invalid/mod",
+          "events": [
+            {"introduced": "0000000000000000000000000000000000000001"},
+            {"fixed": "0000000000000000000000000000000000000002"}
+          ]
+        }
+      ]
+    }
+  ]
+}
