@@ -2,35 +2,17 @@
 //!
 //! Set `CORRO_BLESS=1` to rewrite `tests/golden/matching.txt` after an intended change.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::Path;
 
+use common::{assert_golden, osv_fixtures as fixtures, purl};
 use corro_advisory::matching::{
     AdvisoryMatch, MatchGap, MatchStatus, match_component, missing_catalogues, undecided_gaps,
 };
 use corro_advisory::osv::OsvRecord;
 use corro_model::{Ecosystem, Purl};
-
-fn fixtures() -> Vec<OsvRecord> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/osv");
-    let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let mut paths: Vec<_> = entries
-        .map(|entry| entry.unwrap_or_else(|e| panic!("{e}")).path())
-        .collect();
-    paths.sort();
-    paths
-        .iter()
-        .map(|path| {
-            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            OsvRecord::from_json(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        })
-        .collect()
-}
-
-fn purl(ecosystem: Ecosystem, name: &str, version: &str) -> Purl {
-    Purl::new(ecosystem, name, Some(version)).unwrap_or_else(|e| panic!("{name}: {e}"))
-}
 
 const COMPONENTS: &[(Ecosystem, &str, &str)] = &[
     (Ecosystem::Cargo, "acme-parser", "1.1.0"),
@@ -65,6 +47,12 @@ fn render(component: &Purl, matches: &[AdvisoryMatch]) -> String {
             let reasons: Vec<&str> = m.undecided_reasons().iter().map(|r| r.code()).collect();
             out.push_str(&format!(" reasons=[{}]", reasons.join(",")));
         }
+        let revisions: Vec<String> = m
+            .affected_revisions()
+            .iter()
+            .map(|(id, modified)| format!("{id}@{modified}"))
+            .collect();
+        out.push_str(&format!(" affected_by=[{}]", revisions.join(",")));
         match m.cvss() {
             Some(cvss) => out.push_str(&format!(
                 " cvss={} v{} from {}@{}",
@@ -88,15 +76,7 @@ fn matching_results_match_the_golden_file() {
         let matches = match_component(&component, &records);
         writeln!(actual, "{component}:{}", render(&component, &matches)).unwrap();
     }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/matching.txt");
-    if std::env::var_os("CORRO_BLESS").is_some() {
-        std::fs::write(&path, &actual).unwrap();
-    }
-    let expected = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        actual, expected,
-        "golden mismatch; actual output:\n{actual}"
-    );
+    assert_golden("golden/matching.txt", &actual);
 }
 
 #[test]

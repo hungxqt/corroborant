@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use corro_model::risk_order::{CatalogueState, KevListing};
 use serde::Deserialize;
 
 use crate::date::{IsoDate, is_cve_id};
@@ -35,6 +36,23 @@ pub struct KevCatalogue {
 }
 
 impl KevCatalogue {
+    /// The catalogue state the ranking policy reads (`as_of` = `catalogVersion`).
+    pub fn state(&self) -> CatalogueState {
+        CatalogueState::Imported {
+            as_of: self.catalog_version.clone(),
+        }
+    }
+
+    /// The listing of `cve`, when the catalogue has one.
+    pub fn lookup(&self, cve: &str) -> Option<KevListing> {
+        self.entries
+            .binary_search_by(|entry| entry.cve_id.as_str().cmp(cve))
+            .ok()
+            .map(|index| KevListing {
+                date_added: self.entries[index].date_added.to_string(),
+            })
+    }
+
     /// Whether every listed entry was loaded: nothing quarantined, and the declared count (when
     /// present) matches the number of entries read (INV-22).
     pub fn is_complete(&self) -> bool {
@@ -147,6 +165,19 @@ mod tests {
         assert_eq!(catalogue.skipped, 1);
         assert_eq!(catalogue.declared_count, Some(5));
         assert!(!catalogue.is_complete());
+        assert_eq!(
+            catalogue.lookup("CVE-2021-44228"),
+            Some(KevListing {
+                date_added: "2021-12-09".into()
+            })
+        );
+        assert_eq!(catalogue.lookup("CVE-1999-0001"), None);
+        assert_eq!(
+            catalogue.state(),
+            CatalogueState::Imported {
+                as_of: "2026.12.29".into()
+            }
+        );
     }
 
     #[test]

@@ -95,6 +95,7 @@ type Summary = (
     Vec<String>,
     MatchStatus,
     Vec<String>,
+    Vec<(String, String)>,
     Option<SourcedRating>,
 );
 
@@ -107,6 +108,7 @@ fn summary(matches: &[AdvisoryMatch]) -> Vec<Summary> {
                 m.withheld_aliases().to_vec(),
                 m.status(),
                 m.records().to_vec(),
+                m.affected_revisions().to_vec(),
                 m.cvss().cloned(),
             )
         })

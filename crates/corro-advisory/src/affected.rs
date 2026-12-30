@@ -59,9 +59,10 @@ impl UndecidedReason {
 /// wins, then undecided (reasons are united), then not affected. It is commutative,
 /// associative and idempotent, so the order in which revisions are read never matters
 /// (INV-18).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum Verdict {
     /// No evaluated part of the record covers the version.
+    #[default]
     NotAffected,
     /// Some part of the record could not be evaluated, and no other part says affected.
     Undecided(BTreeSet<UndecidedReason>),

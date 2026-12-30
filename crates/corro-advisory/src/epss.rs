@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use corro_model::EpssPcm;
+use corro_model::risk_order::{self, CatalogueState};
 
 use crate::date::{IsoDate, is_cve_id};
 
@@ -39,6 +40,21 @@ pub struct EpssCatalogue {
 }
 
 impl EpssCatalogue {
+    /// The catalogue state the ranking policy reads (`as_of` = the score date).
+    pub fn state(&self) -> CatalogueState {
+        CatalogueState::Imported {
+            as_of: self.score_date.to_string(),
+        }
+    }
+
+    /// The score of `cve` in the form the ranking policy reads, when the file has one.
+    pub fn lookup(&self, cve: &str) -> Option<risk_order::EpssScore> {
+        self.scores.get(cve).map(|entry| risk_order::EpssScore {
+            score: entry.score,
+            score_date: self.score_date.to_string(),
+        })
+    }
+
     /// Whether every row was loaded (INV-22).
     pub const fn is_complete(&self) -> bool {
         self.quarantined == 0
@@ -204,6 +220,14 @@ CVE-2020-0003,0.1\n";
         assert_eq!(catalogue.skipped, 1);
         assert_eq!(catalogue.quarantined, 3);
         assert!(!catalogue.is_complete());
+        assert_eq!(
+            catalogue.lookup("CVE-1999-0001"),
+            Some(risk_order::EpssScore {
+                score: pcm(1141),
+                score_date: "2026-12-29".into()
+            })
+        );
+        assert_eq!(catalogue.lookup("CVE-2020-0002"), None);
     }
 
     #[test]

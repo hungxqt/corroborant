@@ -45,6 +45,7 @@ pub struct AdvisoryMatch {
     status: MatchStatus,
     reasons: BTreeSet<UndecidedReason>,
     records: Vec<String>,
+    affected_revisions: Vec<(String, String)>,
     cvss: Option<SourcedRating>,
 }
 
@@ -107,6 +108,12 @@ impl AdvisoryMatch {
         &self.records
     }
 
+    /// The revisions that say the component is affected, as (record id, `modified`), in winner
+    /// order of the records and text order of `modified`; empty when undecided.
+    pub fn affected_revisions(&self) -> &[(String, String)] {
+        &self.affected_revisions
+    }
+
     /// The highest CVSS rating across every revision of the group's records (record-level and
     /// package-level vectors); `None` when no vector can be scored.
     pub const fn cvss(&self) -> Option<&SourcedRating> {
@@ -153,7 +160,7 @@ pub fn match_component<'a>(
     let package_name = component.package_name();
     let version = component.version().unwrap_or_default();
     let mut graph = AliasGraph::new();
-    let mut verdicts: BTreeMap<&str, (Verdict, Option<SourcedRating>)> = BTreeMap::new();
+    let mut states: BTreeMap<&str, RecordState> = BTreeMap::new();
     for record in revisions {
         let entries: Vec<_> = record
             .affected
@@ -180,30 +187,40 @@ pub fn match_component<'a>(
                 .into_iter()
                 .map(|entry| assess(ecosystem, version, entry)),
         );
-        let (slot_verdict, slot_rating) = verdicts
-            .entry(record.id.as_str())
-            .or_insert((Verdict::NotAffected, None));
-        *slot_verdict = std::mem::replace(slot_verdict, Verdict::NotAffected).union(verdict);
-        *slot_rating = SourcedRating::best(slot_rating.take(), rating);
+        let state = states.entry(record.id.as_str()).or_default();
+        if verdict == Verdict::Affected {
+            state.affected_revisions.insert(record.modified.clone());
+        }
+        state.verdict = std::mem::replace(&mut state.verdict, Verdict::NotAffected).union(verdict);
+        state.rating = SourcedRating::best(state.rating.take(), rating);
     }
     graph
         .groups()
         .into_iter()
         .filter_map(|group| {
-            let mut records: Vec<String> = verdicts
+            let mut records: Vec<String> = states
                 .keys()
                 .filter(|id| group.contains(id))
                 .map(|id| (*id).to_owned())
                 .collect();
             records.sort_by(|a, b| compare_ids(a, b));
-            let members: Vec<_> = records
+            let members: Vec<(&String, &RecordState)> = records
                 .iter()
-                .filter_map(|id| verdicts.get(id.as_str()))
+                .filter_map(|id| states.get(id.as_str()).map(|state| (id, state)))
                 .collect();
-            let verdict = Verdict::union_all(members.iter().map(|(verdict, _)| verdict.clone()));
-            let cvss = members.iter().fold(None, |best, (_, rating)| {
-                SourcedRating::best(best, rating.clone())
+            let verdict = Verdict::union_all(members.iter().map(|(_, s)| s.verdict.clone()));
+            let cvss = members.iter().fold(None, |best, (_, state)| {
+                SourcedRating::best(best, state.rating.clone())
             });
+            let affected_revisions = members
+                .iter()
+                .flat_map(|(id, state)| {
+                    state
+                        .affected_revisions
+                        .iter()
+                        .map(|modified| ((*id).clone(), modified.clone()))
+                })
+                .collect();
             let (status, reasons) = match verdict {
                 Verdict::NotAffected => return None,
                 Verdict::Affected => (MatchStatus::Affected, BTreeSet::new()),
@@ -214,12 +231,20 @@ pub fn match_component<'a>(
                 status,
                 reasons,
                 records,
+                affected_revisions,
                 cvss,
             })
         })
         .collect()
 }
 
+/// What matching learned about one record across its revisions.
+#[derive(Default)]
+struct RecordState {
+    verdict: Verdict,
+    affected_revisions: BTreeSet<String>,
+    rating: Option<SourcedRating>,
+}
 /// A coverage gap raised by matching.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchGap {
