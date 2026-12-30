@@ -2,3 +2,4 @@
 
 pub mod layering;
 pub mod migrations;
+pub mod plugins;

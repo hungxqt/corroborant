@@ -4,12 +4,23 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let task = std::env::args().nth(1).unwrap_or_default();
-    match task.as_str() {
-        "layering" => layering(),
-        "migrations-frozen" => migrations_frozen(),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["layering"] => layering(),
+        ["migrations-frozen"] => migrations_frozen(),
+        ["build-plugins", flags @ ..] if flags.iter().all(|flag| *flag == "--dev-key") => {
+            build_plugins(xtask::plugins::Options {
+                dev_key: !flags.is_empty(),
+            })
+        }
         _ => {
             eprintln!("usage: cargo xtask <layering|migrations-frozen>");
+            eprintln!("       cargo xtask build-plugins [--dev-key]");
             ExitCode::from(2)
         }
     }
@@ -17,6 +28,16 @@ fn main() -> ExitCode {
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn build_plugins(options: xtask::plugins::Options) -> ExitCode {
+    match xtask::plugins::run(&root(), options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn layering() -> ExitCode {
