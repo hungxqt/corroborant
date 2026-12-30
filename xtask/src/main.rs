@@ -63,6 +63,11 @@ fn layering() -> ExitCode {
         }
         (Err(error), _) | (_, Err(error)) => problems.push(error),
     }
+    if let Err(error) = xtask::config_keys::budget(&root)
+        .and_then(|budget| xtask::config_keys::check(&root, budget))
+    {
+        problems.push(error);
+    }
     for problem in &problems {
         eprintln!("error: {problem}");
     }

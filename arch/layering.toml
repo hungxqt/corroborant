@@ -11,6 +11,8 @@
 product_binaries = 4
 # Migration files per store backend (R-19, plan §3.3).
 migrations_per_backend = 12
+# Keys in crates/corro-config/corro.reference.toml (R-12, M7 7.3).
+config_keys = 40
 
 [crate.corro-model]
 licence = "Apache-2.0"

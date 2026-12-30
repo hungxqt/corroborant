@@ -1,0 +1,54 @@
+# corro.toml reference: every configuration key, with its default where it has one.
+#
+# This file is the complete configuration surface (R-12). A key that is not listed here is
+# refused (exit code 2). `cargo xtask layering` counts the keys here against the budget in
+# arch/layering.toml; corro-config's unit tests check that this file lists exactly the keys
+# the parser accepts. Profile tables count once, whatever their names.
+
+# Data directory for the store, keys, plugin cache and logs.
+# Default: the platform data directory, for example ~/.local/share/corroborant on Linux.
+data_dir = "/var/lib/corroborant"
+
+[gate]
+# Clock-skew tolerance at bounded window and blackout edges, in seconds (0 to 300).
+skew_seconds = 0
+
+[sandbox]
+# Analyzer limits. Each may be raised or lowered up to its ceiling; 0 makes the gate refuse.
+fuel = 100000000000             # ceiling 1000000000000
+memory_bytes = 1073741824       # 1 GiB; ceiling 4 GiB
+wall_clock_ms = 300000          # 300 s; ceiling 3600 s
+output_bytes = 67108864         # 64 MiB; ceiling 256 MiB
+
+[plugins]
+# Directory of plugin bundles. Default: the directory shipped with the binary.
+dir = "/opt/corroborant/lib/corroborant/plugins"
+# A trusted-key list (corro.trusted-keys/v1) to use instead of the built-in one.
+trusted_keys = "/opt/corroborant/trusted-keys.json"
+
+[advisory.osv]
+# Base URL of the OSV data dumps; <url>/<OSV ecosystem>/all.zip is downloaded per ecosystem.
+url = "https://storage.googleapis.com/osv-vulnerabilities"
+# Ecosystems to synchronise, by Package-URL type.
+ecosystems = ["cargo", "npm", "golang", "pypi"]
+
+[advisory.kev]
+url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+[advisory.epss]
+url = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+
+[retention]
+# ISO 8601 durations (days, hours, minutes, seconds). Each default is the class floor. A
+# shorter value needs a signed retention policy loaded with `corro retention load-policy`.
+raw_output = "P30D"
+finding_history = "P730D"       # counted from the archiving of the engagement
+custody = "P2555D"
+operational_log = "P30D"
+
+# Additional profiles, selected with `--profile <name>`. Only these three keys; a key left out
+# takes the value of the built-in `default` profile. `default` and `ci-strict` are built in.
+[profiles.nightly]
+fail_at = "medium"              # critical, high, medium or low
+strict_coverage = true
+format = "sarif"                # table, json or sarif

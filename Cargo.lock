@@ -370,7 +370,11 @@ name = "corro-config"
 version = "0.0.0"
 dependencies = [
  "corro-kernel",
+ "corro-model",
+ "serde",
  "thiserror",
+ "toml",
+ "url",
 ]
 
 [[package]]
