@@ -111,9 +111,47 @@ pub mod domains {
     pub const ID_PRINCIPAL: HashDomain = HashDomain::trusted("corro.id.principal.v1");
     /// Engagement identifiers.
     pub const ID_ENGAGEMENT: HashDomain = HashDomain::trusted("corro.id.engagement.v1");
+    /// Scan-run identifiers.
+    pub const ID_SCAN_RUN: HashDomain = HashDomain::trusted("corro.id.scan-run.v1");
+    /// Job identifiers.
+    pub const ID_JOB: HashDomain = HashDomain::trusted("corro.id.job.v1");
+    /// Advisory sync-run identifiers.
+    pub const ID_SYNC_RUN: HashDomain = HashDomain::trusted("corro.id.sync-run.v1");
+    /// Finding identifiers.
+    pub const ID_FINDING: HashDomain = HashDomain::trusted("corro.id.finding.v1");
+    /// Genesis predecessor of an engagement's evidence chain.
+    pub const EVIDENCE_GENESIS: HashDomain = HashDomain::trusted("corro.evidence.genesis.v1");
+    /// Evidence chain links.
+    pub const EVIDENCE_LINK: HashDomain = HashDomain::trusted("corro.evidence.link.v1");
+    /// Signed evidence checkpoints.
+    pub const EVIDENCE_CHECKPOINT: HashDomain = HashDomain::trusted("corro.evidence.checkpoint.v1");
+    /// Audit chain links.
+    pub const AUDIT_LINK: HashDomain = HashDomain::trusted("corro.audit.link.v1");
+    /// SBOM serial numbers.
+    pub const SBOM_SERIAL: HashDomain = HashDomain::trusted("corro.sbom.serial.v1");
+    /// Signed plugin manifests.
+    pub const PLUGIN_MANIFEST: HashDomain = HashDomain::trusted("corro.plugin-manifest.v1");
+    /// Signed retention policies.
+    pub const RETENTION_POLICY: HashDomain = HashDomain::trusted("corro.retention-policy.v1");
 
     /// Every registered domain.
-    pub const ALL: &[HashDomain] = &[TEST, ID_BOUNDARY, ID_PRINCIPAL, ID_ENGAGEMENT];
+    pub const ALL: &[HashDomain] = &[
+        TEST,
+        ID_BOUNDARY,
+        ID_PRINCIPAL,
+        ID_ENGAGEMENT,
+        ID_SCAN_RUN,
+        ID_JOB,
+        ID_SYNC_RUN,
+        ID_FINDING,
+        EVIDENCE_GENESIS,
+        EVIDENCE_LINK,
+        EVIDENCE_CHECKPOINT,
+        AUDIT_LINK,
+        SBOM_SERIAL,
+        PLUGIN_MANIFEST,
+        RETENTION_POLICY,
+    ];
 }
 
 /// Plain SHA-256 of raw bytes (artifact content digests).

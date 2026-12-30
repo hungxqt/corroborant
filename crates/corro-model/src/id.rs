@@ -97,6 +97,13 @@ macro_rules! typed_id {
                 serializer.serialize_str(&self.0)
             }
         }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+                Self::parse(&text).map_err(serde::de::Error::custom)
+            }
+        }
     };
 }
 
@@ -119,6 +126,34 @@ typed_id!(
     EngagementId,
     "eng",
     domains::ID_ENGAGEMENT
+);
+
+typed_id!(
+    /// Identifier of a scan run (`run-…`), keyed by `{"engagement","ordinal"}`.
+    ScanRunId,
+    "run",
+    domains::ID_SCAN_RUN
+);
+
+typed_id!(
+    /// Identifier of a job (`job-…`), keyed by `{"boundary","kind","idempotency_key"}`.
+    JobId,
+    "job",
+    domains::ID_JOB
+);
+
+typed_id!(
+    /// Identifier of an advisory sync run (`syn-…`), keyed by `{"boundary","source","input_sha256"}`.
+    SyncRunId,
+    "syn",
+    domains::ID_SYNC_RUN
+);
+
+typed_id!(
+    /// Identifier of a finding (`fnd-…`), keyed by `{"engagement","dedup_key"}`.
+    FindingId,
+    "fnd",
+    domains::ID_FINDING
 );
 
 #[cfg(test)]

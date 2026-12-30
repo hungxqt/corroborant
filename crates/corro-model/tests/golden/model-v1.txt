@@ -1,0 +1,42 @@
+jcs.utf16-order sha256:8046ed6f85c751cd571a8669e7f2a3bf5075c2913107341ecb84551b89756b26
+jcs.strict-round-trip sha256:8046ed6f85c751cd571a8669e7f2a3bf5075c2913107341ecb84551b89756b26
+jcs.ascii {"a":"","b":[1,{"c":9007199254740991,"d":"x"}]}
+hash.corro.test.v1 e8c96124c3ab10ce22c098b5f137f291d16defe47e0bf336df7612137010cfdc
+hash.corro.id.boundary.v1 bfd8280a889079e258204301b951d2f92beb226635f42eec235acfbec54fc81a
+hash.corro.id.principal.v1 69222e3059928f3fc279bbc42d53509c1a146aecf3985839dc81cb2ff762a615
+hash.corro.id.engagement.v1 8dd961dbc30644e1ac3ed26cfc6542188f54823c04211a3de1537b9724bee081
+hash.corro.id.scan-run.v1 1df957e140f4ecb5d792edb0669ccb68b7a8d1ace5e0fc54d0f706ccbbd44f62
+hash.corro.id.job.v1 dd0bb00dd5bcd10140d2e0af42adb5268a238931eb0cf029b013f6fef5349cae
+hash.corro.id.sync-run.v1 01757212b36810686a9985eeb44dff92c71f60630afd672e26bcf8c97da703c8
+hash.corro.id.finding.v1 5a01e377713c37ffe535c11585d5a409ba65581ef39fbb55b390fac1f6a7f0d6
+hash.corro.evidence.genesis.v1 5ad5f37f44661fa3351b8d05713b91ee7e4191d74bd51b92151f7e8f8127646c
+hash.corro.evidence.link.v1 7c988cdfbdfcb51ccca716e347fa67891dac341fddbc0ad0e14aff64cedd2ee8
+hash.corro.evidence.checkpoint.v1 5e9076e16411d7208e1e726cbf7985aafcd0a5f40300fee3270040146d4f5700
+hash.corro.audit.link.v1 f96d47f3fa82771c07f104ea5420fc6f3dc97659276619fb5ff57f104d464ca1
+hash.corro.sbom.serial.v1 5480f1da3c0351180e3d66b295479ab298ee840fc323d249decb382bfabca97d
+hash.corro.plugin-manifest.v1 abba194cb5be1b02f0ec30455dae30e18c6a74496360966eb46439fe1cb29cf8
+hash.corro.retention-policy.v1 23fc8ffd953d6c582dbed9701484ead0c9b559cb704524c0d14409a97d4511db
+id.boundary bnd-91204230889766e303c1fbed57cecd0b
+id.principal prn-4305db0357424fe4a6e256dfe37a7064
+id.engagement eng-4f36e2c649dc2de4418dc99e903d8b69
+id.scan-run run-cc2b3b76783f0f6896288bfbd8c75630
+id.job job-724f00abcdb82bbacf6653cb0780adab
+id.sync-run syn-2d0db6531fd459aee2253d6cb4c5cd59
+id.finding fnd-19750fdbba6e0da79a2b46d2d70136c6
+time.lenient 2027-01-04T16:30:00.1234567+07:00 2027-01-04T09:30:00.123456Z
+time.lenient 2027-01-04t09:30:00z 2027-01-04T09:30:00.000000Z
+time.lenient 2024-02-29T23:59:59-00:30 2024-03-01T00:29:59.000000Z
+time.lenient 0001-01-01T00:00:00Z 0001-01-01T00:00:00.000000Z
+time.lenient 9999-12-31T23:59:59.999999Z 9999-12-31T23:59:59.999999Z
+duration PT0S PT0S
+duration PT90M PT1H30M
+duration P1DT25H P2DT1H
+duration PT86399S PT23H59M59S
+duration P30D P30D
+purl serde_json pkg:cargo/serde_json@1.0.157
+purl @scope/Pkg pkg:npm/%40scope/Pkg@1.0.0-rc.1%2Bbuild
+purl github.com/Org/mod/v2 pkg:golang/github.com/Org/mod/v2@v2.0.0%2Bincompatible
+purl Zope.Interface pkg:pypi/zope-interface@5.0rc1
+redact https://h.example:8443/a;s=redacted/b
+risk-order.policy sha256:1eafbf8d0c961c65d51d36bb6fdef8eac6aa97d43ac9fc152a5545baf14d7ca9
+risk-order.ranking sha256:414e9f726dab840459d7e03ae4f72398a509e290c07c53235e4a82fd85818d3b

@@ -1,0 +1,25 @@
+[package]
+name = "corro-fuzz"
+description = "Fuzz targets for Corroborant (cargo-fuzz; never released)."
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# A separate workspace: libfuzzer-sys (NCSA) stays out of the product dependency graph.
+[workspace]
+members = ["."]
+
+[dependencies]
+corro-model = { path = "../crates/corro-model" }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "canon_decode"
+path = "fuzz_targets/canon_decode.rs"
+test = false
+doc = false
+bench = false
