@@ -16,10 +16,13 @@ publish = false
 corro-kernel = { path = "crates/corro-kernel" }
 corro-model = { path = "crates/corro-model" }
 corro-plugin-sdk = { path = "crates/corro-plugin-sdk" }
+corro-store = { path = "crates/corro-store" }
+corro-store-conformance = { path = "crates/corro-store-conformance" }
 corro-testkit = { path = "crates/corro-testkit" }
 
 # External crates used by the scaffold. Later milestones add the rest of §5.2 here.
 clap = { version = "4.6.10", features = ["derive"] }
+blake3 = "1.8.9"
 csv = "1.4.0"
 cvss = "3.0.0"
 flate2 = "1.2.0"
@@ -29,8 +32,10 @@ semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 tempfile = "3.27.0"
 thiserror = "2.0.27"
+tokio = "1.55.1"
 toml = "1.2.3"
 url = "2.5.9"
 # Reading only: the deflate decoder through flate2 (rust backend), without the zopfli encoder.

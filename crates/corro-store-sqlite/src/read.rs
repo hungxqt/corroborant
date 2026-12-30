@@ -1,0 +1,1070 @@
+//! Read queries. Every query filters on `boundary_id` and has an explicit
+//! `ORDER BY`, so results never depend on physical row order.
+
+use corro_model::{
+    AuditLink, AuditOutcome, Blake3Digest, BoundaryId, ChainHead, Digest32, EngagementId, EpssPcm,
+    EvidenceLink, FindingId, JobId, PrincipalId, RetentionClass, ScanRunId, SyncRunId,
+    UtcTimestamp,
+};
+use corro_store::{
+    AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord,
+    AffectedRevision, AupAcceptance, Blob, BoundaryRecord, ComponentEdge, ComponentRecord,
+    CoverageEntry, CoverageStatus, CredentialKind, CredentialRecord, EngagementRecord, EpssRecord,
+    EvidenceCheckpoint, FindingRecord, JobKind, JobRecord, JobState, KevRecord, LegalHoldRecord,
+    MatchStatus, PrincipalKind, PrincipalRecord, ProducerManifestRecord, RankingItem,
+    RankingRecord, RetentionPolicyRecord, Role, ScanRunRecord, ScanStatus, SourceState,
+    SourceStatus, StoreError, StoreResult, SyncRunRecord, SyncStatus, VulnMatch,
+};
+use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
+
+use crate::codec::{self, db_error};
+
+fn integrity(detail: impl std::fmt::Display) -> StoreError {
+    StoreError::Integrity(detail.to_string())
+}
+
+pub(crate) fn boundary_row(row: &SqliteRow) -> StoreResult<BoundaryRecord> {
+    Ok(BoundaryRecord {
+        id: codec::boundary_id(row, "id")?,
+        kind: codec::text(row, "kind")?,
+        install_key_fp: codec::text(row, "install_key_fp")?,
+        created_at: codec::timestamp(row, "created_at")?,
+    })
+}
+
+pub(crate) async fn list_boundaries(pool: &SqlitePool) -> StoreResult<Vec<BoundaryRecord>> {
+    let rows = sqlx::query("SELECT id, kind, install_key_fp, created_at FROM boundary ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+    rows.iter().map(boundary_row).collect()
+}
+
+pub(crate) async fn get_boundary(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Option<BoundaryRecord>> {
+    let row = sqlx::query("SELECT id, kind, install_key_fp, created_at FROM boundary WHERE id = ?")
+        .bind(boundary.as_str())
+        .fetch_optional(pool)
+        .await
+        .map_err(db_error)?;
+    row.as_ref().map(boundary_row).transpose()
+}
+
+fn head_row(row: &SqliteRow) -> StoreResult<ChainHead> {
+    Ok(ChainHead {
+        seq: codec::uint(row, "seq")?,
+        link_hash: codec::digest(row, "link_hash")?,
+    })
+}
+
+pub(crate) async fn audit_head_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+) -> StoreResult<Option<ChainHead>> {
+    let row = sqlx::query(
+        "SELECT seq, link_hash FROM audit_link WHERE boundary_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(boundary.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(head_row).transpose()
+}
+
+fn audit_row(row: &SqliteRow) -> StoreResult<AuditLink> {
+    let details_text = codec::text(row, "details_jcs")?;
+    let details = serde_json::from_str(&details_text).map_err(integrity)?;
+    Ok(AuditLink {
+        boundary: codec::boundary_id(row, "boundary_id")?,
+        seq: codec::uint(row, "seq")?,
+        prev: codec::digest(row, "prev")?,
+        at: codec::timestamp(row, "at")?,
+        actor: codec::principal_id(row, "actor")?,
+        action: codec::text(row, "action")?,
+        subject: codec::text(row, "subject")?,
+        outcome: codec::named(row, "outcome", AuditOutcome::parse)?,
+        reason: codec::opt_text(row, "reason")?,
+        details,
+        link_hash: codec::digest(row, "link_hash")?,
+    })
+}
+
+pub(crate) async fn audit_links(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    from_seq: u64,
+    limit: u32,
+) -> StoreResult<Vec<AuditLink>> {
+    let rows = sqlx::query(
+        "SELECT boundary_id, seq, prev, at, actor, action, subject, outcome, reason, details_jcs, \
+         link_hash FROM audit_link WHERE boundary_id = ? AND seq >= ? ORDER BY seq LIMIT ?",
+    )
+    .bind(boundary.as_str())
+    .bind(codec::int(from_seq)?)
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(audit_row).collect()
+}
+
+pub(crate) async fn evidence_head_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+) -> StoreResult<Option<ChainHead>> {
+    let row = sqlx::query(
+        "SELECT seq, link_hash FROM evidence_link WHERE boundary_id = ? AND engagement_id = ? \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(head_row).transpose()
+}
+
+macro_rules! evidence_columns {
+    () => {
+        "boundary_id, engagement_id, seq, prev, content_sha256, \
+    content_blake3, content_type, size, captured_at, producer, retention_class, idempotency_key, \
+    link_hash"
+    };
+}
+
+fn evidence_row(row: &SqliteRow) -> StoreResult<EvidenceLink> {
+    Ok(EvidenceLink {
+        boundary: codec::boundary_id(row, "boundary_id")?,
+        engagement: codec::engagement_id(row, "engagement_id")?,
+        seq: codec::uint(row, "seq")?,
+        prev: codec::digest(row, "prev")?,
+        content_sha256: codec::digest(row, "content_sha256")?,
+        content_blake3: codec::blake3(row, "content_blake3")?,
+        content_type: codec::text(row, "content_type")?,
+        size: codec::uint(row, "size")?,
+        captured_at: codec::timestamp(row, "captured_at")?,
+        producer: codec::text(row, "producer")?,
+        retention_class: codec::retention(row, "retention_class")?,
+        idempotency_key: codec::text(row, "idempotency_key")?,
+        link_hash: codec::digest(row, "link_hash")?,
+    })
+}
+
+pub(crate) async fn evidence_links(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+    from_seq: u64,
+    limit: u32,
+) -> StoreResult<Vec<EvidenceLink>> {
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        evidence_columns!(),
+        " FROM evidence_link WHERE boundary_id = ? AND engagement_id = ? \
+         AND seq >= ? ORDER BY seq LIMIT ?"
+    ))
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .bind(codec::int(from_seq)?)
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(evidence_row).collect()
+}
+
+pub(crate) async fn evidence_link_by_key(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+    idempotency_key: &str,
+) -> StoreResult<Option<EvidenceLink>> {
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        evidence_columns!(),
+        " FROM evidence_link WHERE boundary_id = ? AND engagement_id = ? \
+         AND idempotency_key = ?"
+    ))
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .bind(idempotency_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(evidence_row).transpose()
+}
+
+pub(crate) async fn latest_evidence_checkpoint(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+) -> StoreResult<Option<EvidenceCheckpoint>> {
+    let row = sqlx::query(
+        "SELECT engagement_id, seq, link_hash, signer_fp, signature, created_at \
+         FROM evidence_checkpoint WHERE boundary_id = ? AND engagement_id = ? \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            Ok(EvidenceCheckpoint {
+                engagement: codec::engagement_id(row, "engagement_id")?,
+                seq: codec::uint(row, "seq")?,
+                link_hash: codec::digest(row, "link_hash")?,
+                signer_fp: codec::text(row, "signer_fp")?,
+                signature: codec::bytes(row, "signature")?,
+                created_at: codec::timestamp(row, "created_at")?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) async fn get_blob(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    blake3: &Blake3Digest,
+) -> StoreResult<Option<Blob>> {
+    let row = sqlx::query(
+        "SELECT blake3, sha256, size, content, retention_class, created_at, purged_at \
+         FROM blob WHERE boundary_id = ? AND blake3 = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(blake3.to_string())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            Ok(Blob {
+                blake3: codec::blake3(row, "blake3")?,
+                sha256: codec::digest(row, "sha256")?,
+                size: codec::uint(row, "size")?,
+                content: codec::opt_bytes(row, "content")?,
+                retention_class: codec::retention(row, "retention_class")?,
+                created_at: codec::timestamp(row, "created_at")?,
+                purged_at: codec::opt_timestamp(row, "purged_at")?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) async fn retention_due(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    class: RetentionClass,
+    created_before: UtcTimestamp,
+) -> StoreResult<Vec<Blake3Digest>> {
+    let rows = sqlx::query(
+        "SELECT blake3 FROM blob WHERE boundary_id = ? AND retention_class = ? \
+         AND created_at < ? AND purged_at IS NULL ORDER BY blake3",
+    )
+    .bind(boundary.as_str())
+    .bind(class.as_str())
+    .bind(created_before.to_string())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| codec::blake3(row, "blake3"))
+        .collect()
+}
+
+pub(crate) async fn principals(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<PrincipalRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, kind, display_name, created_at FROM principal WHERE boundary_id = ? ORDER BY id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(PrincipalRecord {
+                id: codec::principal_id(row, "id")?,
+                kind: codec::named(row, "kind", PrincipalKind::parse)?,
+                display_name: codec::text(row, "display_name")?,
+                created_at: codec::timestamp(row, "created_at")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn credential(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    key_sha256: &Digest32,
+) -> StoreResult<Option<CredentialRecord>> {
+    let row = sqlx::query(
+        "SELECT key_sha256, principal_id, kind, created_at, revoked_at FROM credential \
+         WHERE boundary_id = ? AND key_sha256 = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(key_sha256.to_string())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            Ok(CredentialRecord {
+                key_sha256: codec::digest(row, "key_sha256")?,
+                principal: codec::principal_id(row, "principal_id")?,
+                kind: codec::named(row, "kind", CredentialKind::parse)?,
+                created_at: codec::timestamp(row, "created_at")?,
+                revoked_at: codec::opt_timestamp(row, "revoked_at")?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) async fn role_bindings(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    principal: &PrincipalId,
+) -> StoreResult<Vec<Role>> {
+    let rows = sqlx::query(
+        "SELECT role FROM role_binding WHERE boundary_id = ? AND principal_id = ? ORDER BY role",
+    )
+    .bind(boundary.as_str())
+    .bind(principal.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let mut roles = rows
+        .iter()
+        .map(|row| codec::named(row, "role", Role::parse))
+        .collect::<StoreResult<Vec<Role>>>()?;
+    roles.sort();
+    Ok(roles)
+}
+
+pub(crate) async fn aup_acceptances(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    principal: &PrincipalId,
+) -> StoreResult<Vec<AupAcceptance>> {
+    let rows = sqlx::query(
+        "SELECT principal_id, aup_version, aup_sha256, accepted_at FROM aup_acceptance \
+         WHERE boundary_id = ? AND principal_id = ? ORDER BY aup_version",
+    )
+    .bind(boundary.as_str())
+    .bind(principal.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(AupAcceptance {
+                principal: codec::principal_id(row, "principal_id")?,
+                aup_version: codec::text(row, "aup_version")?,
+                aup_sha256: codec::digest(row, "aup_sha256")?,
+                accepted_at: codec::timestamp(row, "accepted_at")?,
+            })
+        })
+        .collect()
+}
+
+macro_rules! engagement_columns {
+    () => {
+        "id, slug, status, version, policy_jcs, policy_sha256, created_at, archived_at"
+    };
+}
+
+fn engagement_row(row: &SqliteRow) -> StoreResult<EngagementRecord> {
+    Ok(EngagementRecord {
+        id: codec::engagement_id(row, "id")?,
+        slug: codec::text(row, "slug")?,
+        status: codec::engagement_status(row, "status")?,
+        version: codec::uint(row, "version")?,
+        policy_jcs: codec::text(row, "policy_jcs")?,
+        policy_sha256: codec::digest(row, "policy_sha256")?,
+        created_at: codec::timestamp(row, "created_at")?,
+        archived_at: codec::opt_timestamp(row, "archived_at")?,
+    })
+}
+
+pub(crate) async fn get_engagement_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+) -> StoreResult<Option<EngagementRecord>> {
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        engagement_columns!(),
+        " FROM engagement WHERE boundary_id = ? AND id = ?"
+    ))
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(engagement_row).transpose()
+}
+
+pub(crate) async fn list_engagements(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<EngagementRecord>> {
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        engagement_columns!(),
+        " FROM engagement WHERE boundary_id = ? ORDER BY slug"
+    ))
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(engagement_row).collect()
+}
+
+macro_rules! scan_run_columns {
+    () => {
+        "id, engagement_id, ordinal, target, status, admitted_at, \
+    finished_at, run_manifest_sha256, coverage_status"
+    };
+}
+
+fn scan_run_row(row: &SqliteRow) -> StoreResult<ScanRunRecord> {
+    Ok(ScanRunRecord {
+        id: codec::scan_run_id(row, "id")?,
+        engagement: codec::engagement_id(row, "engagement_id")?,
+        ordinal: codec::uint(row, "ordinal")?,
+        target: codec::text(row, "target")?,
+        status: codec::named(row, "status", ScanStatus::parse)?,
+        admitted_at: codec::timestamp(row, "admitted_at")?,
+        finished_at: codec::opt_timestamp(row, "finished_at")?,
+        run_manifest_sha256: codec::opt_digest(row, "run_manifest_sha256")?,
+        coverage_status: codec::opt_text(row, "coverage_status")?
+            .map(|text| {
+                CoverageStatus::parse(&text)
+                    .ok_or_else(|| integrity(format!("coverage status {text:?}")))
+            })
+            .transpose()?,
+    })
+}
+
+pub(crate) async fn scan_run(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Option<ScanRunRecord>> {
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        scan_run_columns!(),
+        " FROM scan_run WHERE boundary_id = ? AND id = ?"
+    ))
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(scan_run_row).transpose()
+}
+
+pub(crate) async fn scan_runs(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+) -> StoreResult<Vec<ScanRunRecord>> {
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        scan_run_columns!(),
+        " FROM scan_run WHERE boundary_id = ? AND engagement_id = ? \
+         ORDER BY ordinal"
+    ))
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(scan_run_row).collect()
+}
+
+pub(crate) async fn producer_manifests(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Vec<ProducerManifestRecord>> {
+    let rows = sqlx::query(
+        "SELECT producer, manifest_jcs, sha256 FROM producer_manifest \
+         WHERE boundary_id = ? AND scan_run_id = ? ORDER BY producer",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(ProducerManifestRecord {
+                producer: codec::text(row, "producer")?,
+                manifest_jcs: codec::text(row, "manifest_jcs")?,
+                sha256: codec::digest(row, "sha256")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn components(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Vec<ComponentRecord>> {
+    let rows = sqlx::query(
+        "SELECT purl, checksum, scope, source_paths_jcs FROM component \
+         WHERE boundary_id = ? AND scan_run_id = ? ORDER BY purl",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(ComponentRecord {
+                purl: codec::purl(row, "purl")?,
+                checksum: codec::opt_text(row, "checksum")?,
+                scope: codec::opt_text(row, "scope")?,
+                source_paths: codec::string_list(row, "source_paths_jcs")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn component_edges(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Vec<ComponentEdge>> {
+    let rows = sqlx::query(
+        "SELECT parent, child FROM component_edge WHERE boundary_id = ? AND scan_run_id = ? \
+         ORDER BY parent, child",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(ComponentEdge {
+                parent: codec::purl(row, "parent")?,
+                child: codec::purl(row, "child")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn coverage(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Vec<CoverageEntry>> {
+    let rows = sqlx::query(
+        "SELECT dimension, subject, reason, status FROM coverage_entry \
+         WHERE boundary_id = ? AND scan_run_id = ? ORDER BY dimension, subject, reason",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(CoverageEntry {
+                dimension: codec::text(row, "dimension")?,
+                subject: codec::text(row, "subject")?,
+                reason: codec::text(row, "reason")?,
+                status: codec::text(row, "status")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn matches(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Vec<VulnMatch>> {
+    let rows = sqlx::query(
+        "SELECT dedup_key, winner_id, withheld_aliases_jcs, purl, status FROM vuln_match \
+         WHERE boundary_id = ? AND scan_run_id = ? ORDER BY dedup_key",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(VulnMatch {
+                dedup_key: codec::text(row, "dedup_key")?,
+                winner_id: codec::text(row, "winner_id")?,
+                withheld_aliases: codec::string_list(row, "withheld_aliases_jcs")?,
+                purl: codec::purl(row, "purl")?,
+                status: codec::named(row, "status", MatchStatus::parse)?,
+            })
+        })
+        .collect()
+}
+
+macro_rules! finding_columns {
+    () => {
+        "id, engagement_id, dedup_key, kind, status, first_seen_run, last_seen_run, version"
+    };
+}
+
+fn finding_row(row: &SqliteRow) -> StoreResult<FindingRecord> {
+    Ok(FindingRecord {
+        id: codec::finding_id(row, "id")?,
+        engagement: codec::engagement_id(row, "engagement_id")?,
+        dedup_key: codec::text(row, "dedup_key")?,
+        kind: codec::text(row, "kind")?,
+        status: codec::text(row, "status")?,
+        first_seen_run: codec::scan_run_id(row, "first_seen_run")?,
+        last_seen_run: codec::scan_run_id(row, "last_seen_run")?,
+        version: codec::uint(row, "version")?,
+    })
+}
+
+pub(crate) async fn findings(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+) -> StoreResult<Vec<FindingRecord>> {
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        finding_columns!(),
+        " FROM finding WHERE boundary_id = ? AND engagement_id = ? \
+         ORDER BY dedup_key"
+    ))
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(finding_row).collect()
+}
+
+pub(crate) async fn finding(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    finding: &FindingId,
+) -> StoreResult<Option<FindingRecord>> {
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        finding_columns!(),
+        " FROM finding WHERE boundary_id = ? AND id = ?"
+    ))
+    .bind(boundary.as_str())
+    .bind(finding.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(finding_row).transpose()
+}
+
+pub(crate) async fn ranking(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Option<RankingRecord>> {
+    let Some(head) = sqlx::query(
+        "SELECT scan_run_id, policy_id, policy_version, policy_sha256, ordering_coverage_jcs \
+         FROM ranking_run WHERE boundary_id = ? AND scan_run_id = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?
+    else {
+        return Ok(None);
+    };
+    let rows = sqlx::query(
+        "SELECT finding_id, position, tier, explanation_jcs FROM ranking \
+         WHERE boundary_id = ? AND scan_run_id = ? ORDER BY position",
+    )
+    .bind(boundary.as_str())
+    .bind(scan_run.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let items = rows
+        .iter()
+        .map(|row| {
+            Ok(RankingItem {
+                finding: codec::finding_id(row, "finding_id")?,
+                position: codec::uint32(row, "position")?,
+                tier: u8::try_from(codec::uint(row, "tier")?).map_err(integrity)?,
+                explanation_jcs: codec::text(row, "explanation_jcs")?,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+    Ok(Some(RankingRecord {
+        scan_run: codec::scan_run_id(&head, "scan_run_id")?,
+        policy_id: codec::text(&head, "policy_id")?,
+        policy_version: codec::uint32(&head, "policy_version")?,
+        policy_sha256: codec::digest(&head, "policy_sha256")?,
+        ordering_coverage_jcs: codec::text(&head, "ordering_coverage_jcs")?,
+        items,
+    }))
+}
+
+fn source_row(row: &SqliteRow) -> StoreResult<AdvisorySourceRecord> {
+    Ok(AdvisorySourceRecord {
+        id: codec::text(row, "id")?,
+        kind: codec::named(row, "kind", AdvisorySourceKind::parse)?,
+        ecosystem: codec::opt_text(row, "ecosystem")?,
+        state: codec::named(row, "state", SourceState::parse)?,
+    })
+}
+
+pub(crate) async fn advisory_sources(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<AdvisorySourceRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, kind, ecosystem, state FROM advisory_source WHERE boundary_id = ? ORDER BY id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(source_row).collect()
+}
+
+pub(crate) async fn source_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    source_id: &str,
+) -> StoreResult<Option<AdvisorySourceRecord>> {
+    let row = sqlx::query(
+        "SELECT id, kind, ecosystem, state FROM advisory_source WHERE boundary_id = ? AND id = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(source_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(source_row).transpose()
+}
+
+fn affected_row(row: &SqliteRow) -> StoreResult<AdvisoryAffected> {
+    Ok(AdvisoryAffected {
+        ecosystem: codec::text(row, "ecosystem")?,
+        package: codec::text(row, "package")?,
+        ranges_jcs: codec::text(row, "ranges_jcs")?,
+        versions_jcs: codec::text(row, "versions_jcs")?,
+    })
+}
+
+pub(crate) async fn advisory_affected(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    ecosystem: &str,
+    package: &str,
+) -> StoreResult<Vec<AffectedRevision>> {
+    let rows = sqlx::query(
+        "SELECT r.advisory_id, r.modified, r.source_id, r.doc_sha256, \
+         a.ecosystem, a.package, a.ranges_jcs, a.versions_jcs \
+         FROM advisory_affected a JOIN advisory_revision r \
+         ON r.boundary_id = a.boundary_id AND r.advisory_id = a.advisory_id \
+         AND r.doc_sha256 = a.doc_sha256 \
+         WHERE a.boundary_id = ? AND a.ecosystem = ? AND a.package = ? \
+         ORDER BY r.advisory_id, r.modified, r.doc_sha256",
+    )
+    .bind(boundary.as_str())
+    .bind(ecosystem)
+    .bind(package)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(AffectedRevision {
+                advisory_id: codec::text(row, "advisory_id")?,
+                modified: codec::timestamp(row, "modified")?,
+                source_id: codec::text(row, "source_id")?,
+                doc_sha256: codec::digest(row, "doc_sha256")?,
+                affected: affected_row(row)?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn advisory_revisions(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    advisory_id: &str,
+) -> StoreResult<Vec<AdvisoryRevisionRecord>> {
+    let rows = sqlx::query(
+        "SELECT advisory_id, modified, source_id, doc_sha256, doc_jcs, sync_run_id \
+         FROM advisory_revision WHERE boundary_id = ? AND advisory_id = ? ORDER BY modified",
+    )
+    .bind(boundary.as_str())
+    .bind(advisory_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let aliases = advisory_aliases(pool, boundary, advisory_id).await?;
+    let mut revisions = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let doc_sha256 = codec::digest(row, "doc_sha256")?;
+        let affected_rows = sqlx::query(
+            "SELECT ecosystem, package, ranges_jcs, versions_jcs FROM advisory_affected \
+             WHERE boundary_id = ? AND advisory_id = ? AND doc_sha256 = ? \
+             ORDER BY ecosystem, package",
+        )
+        .bind(boundary.as_str())
+        .bind(advisory_id)
+        .bind(doc_sha256.to_string())
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+        revisions.push(AdvisoryRevisionRecord {
+            advisory_id: codec::text(row, "advisory_id")?,
+            modified: codec::timestamp(row, "modified")?,
+            source_id: codec::text(row, "source_id")?,
+            doc_sha256,
+            doc_jcs: codec::text(row, "doc_jcs")?,
+            sync_run: codec::sync_run_id(row, "sync_run_id")?,
+            affected: affected_rows
+                .iter()
+                .map(affected_row)
+                .collect::<StoreResult<_>>()?,
+            aliases: aliases.clone(),
+        });
+    }
+    Ok(revisions)
+}
+
+pub(crate) async fn advisory_aliases(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    advisory_id: &str,
+) -> StoreResult<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT alias FROM advisory_alias WHERE boundary_id = ? AND advisory_id = ? ORDER BY alias",
+    )
+    .bind(boundary.as_str())
+    .bind(advisory_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(|row| codec::text(row, "alias")).collect()
+}
+
+pub(crate) async fn kev(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    cve_id: &str,
+) -> StoreResult<Option<KevRecord>> {
+    let row = sqlx::query(
+        "SELECT cve_id, date_added, catalog_version FROM kev_entry \
+         WHERE boundary_id = ? AND cve_id = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(cve_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            Ok(KevRecord {
+                cve_id: codec::text(row, "cve_id")?,
+                date_added: codec::text(row, "date_added")?,
+                catalog_version: codec::text(row, "catalog_version")?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) async fn epss(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    cve_id: &str,
+) -> StoreResult<Option<EpssRecord>> {
+    let row = sqlx::query(
+        "SELECT cve_id, score_pcm, percentile_pcm, score_date, model_version FROM epss_score \
+         WHERE boundary_id = ? AND cve_id = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(cve_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            let pcm = |column| EpssPcm::from_pcm(codec::uint32(row, column)?).map_err(integrity);
+            Ok(EpssRecord {
+                cve_id: codec::text(row, "cve_id")?,
+                score: pcm("score_pcm")?,
+                percentile: pcm("percentile_pcm")?,
+                score_date: codec::text(row, "score_date")?,
+                model_version: codec::text(row, "model_version")?,
+            })
+        })
+        .transpose()
+}
+
+macro_rules! sync_run_columns {
+    () => {
+        "id, source_id, input_sha256, status, processed, skipped, \
+    quarantined, unattached, started_at, finished_at"
+    };
+}
+
+fn sync_run_row(row: &SqliteRow) -> StoreResult<SyncRunRecord> {
+    Ok(SyncRunRecord {
+        id: codec::sync_run_id(row, "id")?,
+        source_id: codec::text(row, "source_id")?,
+        input_sha256: codec::digest(row, "input_sha256")?,
+        status: codec::named(row, "status", SyncStatus::parse)?,
+        processed: codec::uint(row, "processed")?,
+        skipped: codec::uint(row, "skipped")?,
+        quarantined: codec::uint(row, "quarantined")?,
+        unattached: codec::uint(row, "unattached")?,
+        started_at: codec::timestamp(row, "started_at")?,
+        finished_at: codec::opt_timestamp(row, "finished_at")?,
+    })
+}
+
+pub(crate) async fn sync_run(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    sync_run: &SyncRunId,
+) -> StoreResult<Option<SyncRunRecord>> {
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        sync_run_columns!(),
+        " FROM sync_run WHERE boundary_id = ? AND id = ?"
+    ))
+    .bind(boundary.as_str())
+    .bind(sync_run.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(sync_run_row).transpose()
+}
+
+pub(crate) async fn catalogue_status(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<SourceStatus>> {
+    let sources = advisory_sources(pool, boundary).await?;
+    let mut statuses = Vec::with_capacity(sources.len());
+    for source in sources {
+        let row = sqlx::query(concat!(
+            "SELECT ",
+            sync_run_columns!(),
+            " FROM sync_run WHERE boundary_id = ? AND source_id = ? \
+             ORDER BY started_at DESC, id DESC LIMIT 1"
+        ))
+        .bind(boundary.as_str())
+        .bind(source.id.as_str())
+        .fetch_optional(pool)
+        .await
+        .map_err(db_error)?;
+        statuses.push(SourceStatus {
+            latest_sync: row.as_ref().map(sync_run_row).transpose()?,
+            source,
+        });
+    }
+    Ok(statuses)
+}
+
+pub(crate) async fn job(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    job: &JobId,
+) -> StoreResult<Option<JobRecord>> {
+    let row = sqlx::query(
+        "SELECT id, kind, idempotency_key, state, payload_jcs, lease_owner, lease_expires_at, \
+         fencing_token, attempts, not_before, result_jcs FROM job WHERE boundary_id = ? AND id = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(job.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            Ok(JobRecord {
+                id: codec::job_id(row, "id")?,
+                kind: codec::named(row, "kind", JobKind::parse)?,
+                idempotency_key: codec::text(row, "idempotency_key")?,
+                state: codec::named(row, "state", JobState::parse)?,
+                payload_jcs: codec::text(row, "payload_jcs")?,
+                lease_owner: codec::opt_text(row, "lease_owner")?,
+                lease_expires_at: codec::opt_timestamp(row, "lease_expires_at")?,
+                fencing_token: codec::uint(row, "fencing_token")?,
+                attempts: codec::uint32(row, "attempts")?,
+                not_before: codec::timestamp(row, "not_before")?,
+                result_jcs: codec::opt_text(row, "result_jcs")?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) async fn retention_policies(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<RetentionPolicyRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, policy_jcs, sha256, signature, approved_by, loaded_at FROM retention_policy \
+         WHERE boundary_id = ? ORDER BY loaded_at, id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(RetentionPolicyRecord {
+                id: codec::text(row, "id")?,
+                policy_jcs: codec::text(row, "policy_jcs")?,
+                sha256: codec::digest(row, "sha256")?,
+                signature: codec::bytes(row, "signature")?,
+                approved_by: codec::principal_id(row, "approved_by")?,
+                loaded_at: codec::timestamp(row, "loaded_at")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn legal_holds(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<LegalHoldRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, subject_kind, subject_id, placed_by, reason, placed_at, released_at \
+         FROM legal_hold WHERE boundary_id = ? ORDER BY placed_at, id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(LegalHoldRecord {
+                id: codec::text(row, "id")?,
+                subject_kind: codec::text(row, "subject_kind")?,
+                subject_id: codec::text(row, "subject_id")?,
+                placed_by: codec::principal_id(row, "placed_by")?,
+                reason: codec::text(row, "reason")?,
+                placed_at: codec::timestamp(row, "placed_at")?,
+                released_at: codec::opt_timestamp(row, "released_at")?,
+            })
+        })
+        .collect()
+}

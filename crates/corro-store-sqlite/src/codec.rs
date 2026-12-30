@@ -1,0 +1,155 @@
+//! Conversions between stored text/integer columns and model types. Every
+//! decode failure is an integrity error: the store wrote only canonical forms.
+
+use corro_model::{
+    Blake3Digest, BoundaryId, Digest32, EngagementId, EngagementStatus, FindingId, JobId,
+    PrincipalId, Purl, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp,
+};
+use corro_store::{StoreError, StoreResult};
+use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
+
+/// Maps a driver error to a store error.
+pub(crate) fn db_error(error: sqlx::Error) -> StoreError {
+    match &error {
+        sqlx::Error::Database(db) if db.is_unique_violation() => StoreError::Conflict {
+            entity: db.message().to_owned(),
+            expected: "absent".to_owned(),
+            found: "present".to_owned(),
+        },
+        sqlx::Error::Database(db) if db.is_foreign_key_violation() => {
+            StoreError::Rejected(format!("missing referenced record ({})", db.message()))
+        }
+        sqlx::Error::Database(db) if db.is_check_violation() => {
+            StoreError::Integrity(db.message().to_owned())
+        }
+        _ => StoreError::Unavailable(error.to_string()),
+    }
+}
+
+fn integrity(column: &str, detail: impl std::fmt::Display) -> StoreError {
+    StoreError::Integrity(format!("column {column}: {detail}"))
+}
+
+pub(crate) fn text(row: &SqliteRow, column: &str) -> StoreResult<String> {
+    row.try_get::<String, _>(column)
+        .map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn opt_text(row: &SqliteRow, column: &str) -> StoreResult<Option<String>> {
+    row.try_get::<Option<String>, _>(column)
+        .map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn bytes(row: &SqliteRow, column: &str) -> StoreResult<Vec<u8>> {
+    row.try_get::<Vec<u8>, _>(column)
+        .map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn opt_bytes(row: &SqliteRow, column: &str) -> StoreResult<Option<Vec<u8>>> {
+    row.try_get::<Option<Vec<u8>>, _>(column)
+        .map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn uint(row: &SqliteRow, column: &str) -> StoreResult<u64> {
+    let value = row
+        .try_get::<i64, _>(column)
+        .map_err(|e| integrity(column, e))?;
+    u64::try_from(value).map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn uint32(row: &SqliteRow, column: &str) -> StoreResult<u32> {
+    u32::try_from(uint(row, column)?).map_err(|e| integrity(column, e))
+}
+
+/// Converts an unsigned value for binding (SQLite integers are signed 64-bit).
+pub(crate) fn int(value: u64) -> StoreResult<i64> {
+    i64::try_from(value).map_err(|_| StoreError::Integrity(format!("{value} exceeds 2^63-1")))
+}
+
+pub(crate) fn timestamp(row: &SqliteRow, column: &str) -> StoreResult<UtcTimestamp> {
+    let value = text(row, column)?;
+    UtcTimestamp::parse_canonical(&value).map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn opt_timestamp(row: &SqliteRow, column: &str) -> StoreResult<Option<UtcTimestamp>> {
+    opt_text(row, column)?
+        .map(|value| UtcTimestamp::parse_canonical(&value).map_err(|e| integrity(column, e)))
+        .transpose()
+}
+
+pub(crate) fn digest(row: &SqliteRow, column: &str) -> StoreResult<Digest32> {
+    Digest32::parse(&text(row, column)?).map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn opt_digest(row: &SqliteRow, column: &str) -> StoreResult<Option<Digest32>> {
+    opt_text(row, column)?
+        .map(|value| Digest32::parse(&value).map_err(|e| integrity(column, e)))
+        .transpose()
+}
+
+pub(crate) fn blake3(row: &SqliteRow, column: &str) -> StoreResult<Blake3Digest> {
+    Blake3Digest::parse(&text(row, column)?).map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn purl(row: &SqliteRow, column: &str) -> StoreResult<Purl> {
+    Purl::parse(&text(row, column)?).map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn retention(row: &SqliteRow, column: &str) -> StoreResult<RetentionClass> {
+    RetentionClass::parse(&text(row, column)?).map_err(|e| integrity(column, e))
+}
+
+pub(crate) fn engagement_status(row: &SqliteRow, column: &str) -> StoreResult<EngagementStatus> {
+    let value = text(row, column)?;
+    EngagementStatus::ALL
+        .into_iter()
+        .find(|status| status.as_str() == value)
+        .ok_or_else(|| integrity(column, format!("unknown status {value:?}")))
+}
+
+/// Decodes a stored name with `parse`.
+pub(crate) fn named<T>(
+    row: &SqliteRow,
+    column: &str,
+    parse: fn(&str) -> Option<T>,
+) -> StoreResult<T> {
+    let value = text(row, column)?;
+    parse(&value).ok_or_else(|| integrity(column, format!("unknown value {value:?}")))
+}
+
+/// Decodes a canonical JSON array of strings.
+pub(crate) fn string_list(row: &SqliteRow, column: &str) -> StoreResult<Vec<String>> {
+    let value = text(row, column)?;
+    serde_json::from_str(&value).map_err(|e| integrity(column, e))
+}
+
+/// Encodes a list of strings as canonical JSON.
+pub(crate) fn encode_list(values: &[String]) -> StoreResult<String> {
+    let bytes = corro_model::to_canonical_bytes(values)
+        .map_err(|e| StoreError::Integrity(e.to_string()))?;
+    String::from_utf8(bytes).map_err(|e| StoreError::Integrity(e.to_string()))
+}
+
+macro_rules! id_decoder {
+    ($fn_name:ident, $opt_name:ident, $ty:ty) => {
+        pub(crate) fn $fn_name(row: &SqliteRow, column: &str) -> StoreResult<$ty> {
+            <$ty>::parse(&text(row, column)?).map_err(|e| integrity(column, e))
+        }
+
+        #[allow(dead_code)]
+        pub(crate) fn $opt_name(row: &SqliteRow, column: &str) -> StoreResult<Option<$ty>> {
+            opt_text(row, column)?
+                .map(|value| <$ty>::parse(&value).map_err(|e| integrity(column, e)))
+                .transpose()
+        }
+    };
+}
+
+id_decoder!(boundary_id, opt_boundary_id, BoundaryId);
+id_decoder!(principal_id, opt_principal_id, PrincipalId);
+id_decoder!(engagement_id, opt_engagement_id, EngagementId);
+id_decoder!(scan_run_id, opt_scan_run_id, ScanRunId);
+id_decoder!(finding_id, opt_finding_id, FindingId);
+id_decoder!(job_id, opt_job_id, JobId);
+id_decoder!(sync_run_id, opt_sync_run_id, SyncRunId);

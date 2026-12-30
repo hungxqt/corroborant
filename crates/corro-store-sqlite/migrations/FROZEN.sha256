@@ -1,0 +1,4 @@
+# Released migrations of this backend: `<sha256 hex>  <file>`.
+# A migration is added here when a release that contains it is published;
+# `cargo xtask migrations-frozen` fails if a listed file changes.
+# P0 has not been released yet, so 0001_p0.sql may still change.

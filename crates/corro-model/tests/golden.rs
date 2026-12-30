@@ -12,8 +12,9 @@ use corro_model::risk_order::{
     CatalogueState, Catalogues, CvssEvidence, EpssScore, KevListing, RankInput, v1,
 };
 use corro_model::{
-    BoundaryId, CanonDuration, Criticality, CvssScore, Ecosystem, EngagementId, EpssPcm, Exposure,
-    FindingId, JobId, PrincipalId, Purl, Reachability, ScanRunId, Severity, SyncRunId,
+    AuditDraft, AuditLink, AuditOutcome, Blake3Digest, BoundaryId, CanonDuration, Criticality,
+    CvssScore, Ecosystem, EngagementId, EpssPcm, EvidenceDraft, EvidenceLink, Exposure, FindingId,
+    JobId, PrincipalId, Purl, Reachability, RetentionClass, ScanRunId, Severity, SyncRunId,
     UtcTimestamp, framed_sha256, redact_url, sha256, to_canonical_value_bytes,
     value_from_slice_strict,
 };
@@ -86,6 +87,42 @@ fn generate() -> String {
     }))
     .unwrap();
     push("id.finding", finding.to_string());
+
+    // Chain links.
+    let at = UtcTimestamp::parse_canonical("2027-01-04T09:30:00.000000Z").unwrap();
+    let audit = AuditLink::build(
+        &boundary,
+        None,
+        AuditDraft::new(
+            principal.clone(),
+            "engagement.activate",
+            engagement.as_str(),
+            AuditOutcome::Allowed,
+            at,
+        )
+        .with_details(json!({"from": "draft", "to": "active"})),
+    )
+    .unwrap();
+    push("chain.audit-genesis", audit.prev.to_string());
+    push("chain.audit-link", audit.link_hash.to_string());
+    let evidence = EvidenceLink::build(
+        &boundary,
+        &engagement,
+        None,
+        EvidenceDraft {
+            content_sha256: sha256(b"manifest"),
+            content_blake3: Blake3Digest::from_bytes([0xab; 32]),
+            content_type: "application/json".into(),
+            size: 8,
+            captured_at: at,
+            producer: "corro-pipeline/0.0.0".into(),
+            retention_class: RetentionClass::Custody,
+            idempotency_key: "input-manifest".into(),
+        },
+    )
+    .unwrap();
+    push("chain.evidence-genesis", evidence.prev.to_string());
+    push("chain.evidence-link", evidence.link_hash.to_string());
 
     // Timestamps and durations.
     for input in [

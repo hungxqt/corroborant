@@ -1,0 +1,856 @@
+//! Write statements, applied inside the caller's transaction.
+
+use corro_model::{AuditLink, BoundaryId, EngagementStatus, EvidenceLink, sha256};
+use corro_store::{
+    AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, StoreError, StoreResult,
+    Write,
+};
+use sqlx::sqlite::SqliteConnection;
+
+use crate::codec::{self, db_error, int};
+use crate::read;
+
+fn rejected(detail: impl Into<String>) -> StoreError {
+    StoreError::Rejected(detail.into())
+}
+
+fn canonical_text(value: &serde_json::Value) -> StoreResult<String> {
+    let bytes = corro_model::to_canonical_value_bytes(value)
+        .map_err(|e| StoreError::Integrity(e.to_string()))?;
+    String::from_utf8(bytes).map_err(|e| StoreError::Integrity(e.to_string()))
+}
+
+pub(crate) async fn insert_audit(conn: &mut SqliteConnection, link: &AuditLink) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT INTO audit_link (boundary_id, seq, prev, at, actor, action, subject, outcome, \
+         reason, details_jcs, link_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(link.boundary.as_str())
+    .bind(int(link.seq)?)
+    .bind(link.prev.to_string())
+    .bind(link.at.to_string())
+    .bind(link.actor.as_str())
+    .bind(link.action.as_str())
+    .bind(link.subject.as_str())
+    .bind(link.outcome.as_str())
+    .bind(link.reason.as_deref())
+    .bind(canonical_text(&link.details)?)
+    .bind(link.link_hash.to_string())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+/// Applies one write.
+pub(crate) async fn apply(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    write: Write,
+) -> StoreResult<()> {
+    let b = boundary.as_str();
+    match write {
+        Write::PutBoundary(record) => {
+            if &record.id != boundary {
+                return Err(rejected("boundary record does not match the boundary"));
+            }
+            sqlx::query(
+                "INSERT INTO boundary (id, kind, install_key_fp, created_at) VALUES (?, ?, ?, ?)",
+            )
+            .bind(record.id.as_str())
+            .bind(record.kind.as_str())
+            .bind(record.install_key_fp.as_str())
+            .bind(record.created_at.to_string())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutPrincipal(record) => {
+            sqlx::query(
+                "INSERT INTO principal (boundary_id, id, kind, display_name, created_at) \
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(record.id.as_str())
+            .bind(record.kind.as_str())
+            .bind(record.display_name.as_str())
+            .bind(record.created_at.to_string())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutCredential(record) => {
+            sqlx::query(
+                "INSERT INTO credential (boundary_id, key_sha256, principal_id, kind, created_at, \
+                 revoked_at) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(record.key_sha256.to_string())
+            .bind(record.principal.as_str())
+            .bind(record.kind.as_str())
+            .bind(record.created_at.to_string())
+            .bind(record.revoked_at.map(|t| t.to_string()))
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::RevokeCredential { key_sha256, at } => {
+            let done = sqlx::query(
+                "UPDATE credential SET revoked_at = ? WHERE boundary_id = ? AND key_sha256 = ? \
+                 AND revoked_at IS NULL",
+            )
+            .bind(at.to_string())
+            .bind(b)
+            .bind(key_sha256.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                let exists = sqlx::query(
+                    "SELECT 1 FROM credential WHERE boundary_id = ? AND key_sha256 = ?",
+                )
+                .bind(b)
+                .bind(key_sha256.to_string())
+                .fetch_optional(conn)
+                .await
+                .map_err(db_error)?;
+                if exists.is_none() {
+                    return Err(StoreError::NotFound(format!("credential {key_sha256}")));
+                }
+            }
+        }
+        Write::PutRoleBinding(binding) => {
+            sqlx::query(
+                "INSERT OR IGNORE INTO role_binding (boundary_id, principal_id, role) \
+                 VALUES (?, ?, ?)",
+            )
+            .bind(b)
+            .bind(binding.principal.as_str())
+            .bind(binding.role.as_str())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutAupAcceptance(acceptance) => {
+            let existing = sqlx::query(
+                "SELECT aup_sha256 FROM aup_acceptance WHERE boundary_id = ? AND principal_id = ? \
+                 AND aup_version = ?",
+            )
+            .bind(b)
+            .bind(acceptance.principal.as_str())
+            .bind(acceptance.aup_version.as_str())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            match existing {
+                Some(row) => {
+                    if codec::digest(&row, "aup_sha256")? != acceptance.aup_sha256 {
+                        return Err(StoreError::Integrity(format!(
+                            "acceptable-use version {} was accepted with a different text",
+                            acceptance.aup_version
+                        )));
+                    }
+                }
+                None => {
+                    sqlx::query(
+                        "INSERT INTO aup_acceptance (boundary_id, principal_id, aup_version, \
+                         aup_sha256, accepted_at) VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(b)
+                    .bind(acceptance.principal.as_str())
+                    .bind(acceptance.aup_version.as_str())
+                    .bind(acceptance.aup_sha256.to_string())
+                    .bind(acceptance.accepted_at.to_string())
+                    .execute(conn)
+                    .await
+                    .map_err(db_error)?;
+                }
+            }
+        }
+        Write::PutEngagement {
+            record,
+            expected_version,
+        } => {
+            let current = read::get_engagement_in(&mut *conn, boundary, &record.id).await?;
+            let entity = format!("engagement {}", record.id);
+            match (expected_version, current) {
+                (None, None) => {
+                    sqlx::query(
+                        "INSERT INTO engagement (boundary_id, id, slug, status, version, \
+                         policy_jcs, policy_sha256, created_at, archived_at) \
+                         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                    )
+                    .bind(b)
+                    .bind(record.id.as_str())
+                    .bind(record.slug.as_str())
+                    .bind(record.status.as_str())
+                    .bind(record.policy_jcs.as_str())
+                    .bind(record.policy_sha256.to_string())
+                    .bind(record.created_at.to_string())
+                    .bind(record.archived_at.map(|t| t.to_string()))
+                    .execute(conn)
+                    .await
+                    .map_err(db_error)?;
+                }
+                (Some(expected), Some(found)) if found.version == expected => {
+                    sqlx::query(
+                        "UPDATE engagement SET slug = ?, status = ?, version = version + 1, \
+                         policy_jcs = ?, policy_sha256 = ?, archived_at = ? \
+                         WHERE boundary_id = ? AND id = ? AND version = ?",
+                    )
+                    .bind(record.slug.as_str())
+                    .bind(record.status.as_str())
+                    .bind(record.policy_jcs.as_str())
+                    .bind(record.policy_sha256.to_string())
+                    .bind(record.archived_at.map(|t| t.to_string()))
+                    .bind(b)
+                    .bind(record.id.as_str())
+                    .bind(int(expected)?)
+                    .execute(conn)
+                    .await
+                    .map_err(db_error)?;
+                }
+                (expected, found) => {
+                    return Err(StoreError::version_conflict(
+                        entity,
+                        expected,
+                        found.map(|f| f.version),
+                    ));
+                }
+            }
+        }
+        Write::SetEngagementStatus {
+            engagement,
+            expected_version,
+            status,
+            at,
+        } => {
+            let archived_at = (status == EngagementStatus::Archived).then(|| at.to_string());
+            let done = sqlx::query(
+                "UPDATE engagement SET status = ?, version = version + 1, \
+                 archived_at = COALESCE(?, archived_at) \
+                 WHERE boundary_id = ? AND id = ? AND version = ?",
+            )
+            .bind(status.as_str())
+            .bind(archived_at)
+            .bind(b)
+            .bind(engagement.as_str())
+            .bind(int(expected_version)?)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                let found = read::get_engagement_in(conn, boundary, &engagement).await?;
+                return match found {
+                    None => Err(StoreError::NotFound(format!("engagement {engagement}"))),
+                    Some(found) => Err(StoreError::version_conflict(
+                        format!("engagement {engagement}"),
+                        Some(expected_version),
+                        Some(found.version),
+                    )),
+                };
+            }
+        }
+        Write::AppendEvidence {
+            expected_head,
+            link,
+        } => append_evidence(conn, boundary, expected_head, link).await?,
+        Write::PutEvidenceCheckpoint(checkpoint) => {
+            sqlx::query(
+                "INSERT OR IGNORE INTO evidence_checkpoint (boundary_id, engagement_id, seq, \
+                 link_hash, signer_fp, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(checkpoint.engagement.as_str())
+            .bind(int(checkpoint.seq)?)
+            .bind(checkpoint.link_hash.to_string())
+            .bind(checkpoint.signer_fp.as_str())
+            .bind(checkpoint.signature.as_slice())
+            .bind(checkpoint.created_at.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            let stored = sqlx::query(
+                "SELECT link_hash FROM evidence_checkpoint WHERE boundary_id = ? \
+                 AND engagement_id = ? AND seq = ?",
+            )
+            .bind(b)
+            .bind(checkpoint.engagement.as_str())
+            .bind(int(checkpoint.seq)?)
+            .fetch_one(conn)
+            .await
+            .map_err(db_error)?;
+            if codec::digest(&stored, "link_hash")? != checkpoint.link_hash {
+                return Err(StoreError::Integrity(format!(
+                    "checkpoint {} of {} names a different link",
+                    checkpoint.seq, checkpoint.engagement
+                )));
+            }
+        }
+        Write::PutBlob(blob) => put_blob(conn, b, blob).await?,
+        Write::PutScanRun(run) => {
+            sqlx::query(
+                "INSERT INTO scan_run (boundary_id, id, engagement_id, ordinal, target, status, \
+                 admitted_at, finished_at, run_manifest_sha256, coverage_status) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (boundary_id, id) DO UPDATE SET status = excluded.status, \
+                 finished_at = excluded.finished_at, \
+                 run_manifest_sha256 = excluded.run_manifest_sha256, \
+                 coverage_status = excluded.coverage_status",
+            )
+            .bind(b)
+            .bind(run.id.as_str())
+            .bind(run.engagement.as_str())
+            .bind(int(run.ordinal)?)
+            .bind(run.target.as_str())
+            .bind(run.status.as_str())
+            .bind(run.admitted_at.to_string())
+            .bind(run.finished_at.map(|t| t.to_string()))
+            .bind(run.run_manifest_sha256.map(|d| d.to_string()))
+            .bind(run.coverage_status.map(|c| c.as_str()))
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutProducerManifest { scan_run, manifest } => {
+            if sha256(manifest.manifest_jcs.as_bytes()) != manifest.sha256 {
+                return Err(StoreError::Integrity(format!(
+                    "producer manifest {} does not match its hash",
+                    manifest.producer
+                )));
+            }
+            sqlx::query(
+                "INSERT INTO producer_manifest (boundary_id, scan_run_id, producer, manifest_jcs, \
+                 sha256) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(scan_run.as_str())
+            .bind(manifest.producer.as_str())
+            .bind(manifest.manifest_jcs.as_str())
+            .bind(manifest.sha256.to_string())
+            .execute(conn)
+            .await
+            .map_err(|error| match db_error(error) {
+                StoreError::Conflict { .. } => rejected(format!(
+                    "producer {} already has a manifest for {scan_run}",
+                    manifest.producer
+                )),
+                other => other,
+            })?;
+        }
+        Write::PutComponents {
+            scan_run,
+            components,
+            edges,
+        } => {
+            for component in components {
+                sqlx::query(
+                    "INSERT INTO component (boundary_id, scan_run_id, purl, ecosystem, name, \
+                     version, checksum, scope, source_paths_jcs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(b)
+                .bind(scan_run.as_str())
+                .bind(component.purl.as_str())
+                .bind(component.purl.ecosystem().purl_type())
+                .bind(component.purl.package_name())
+                .bind(component.purl.version())
+                .bind(component.checksum.as_deref())
+                .bind(component.scope.as_deref())
+                .bind(codec::encode_list(&component.source_paths)?)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+            for edge in edges {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO component_edge (boundary_id, scan_run_id, parent, child) \
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(b)
+                .bind(scan_run.as_str())
+                .bind(edge.parent.as_str())
+                .bind(edge.child.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+        }
+        Write::PutCoverage { scan_run, entries } => {
+            for entry in entries {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO coverage_entry (boundary_id, scan_run_id, dimension, \
+                     subject, reason, status) VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(b)
+                .bind(scan_run.as_str())
+                .bind(entry.dimension.as_str())
+                .bind(entry.subject.as_str())
+                .bind(entry.reason.as_str())
+                .bind(entry.status.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+        }
+        Write::PutMatches { scan_run, matches } => {
+            for item in matches {
+                sqlx::query(
+                    "INSERT INTO vuln_match (boundary_id, scan_run_id, dedup_key, winner_id, \
+                     withheld_aliases_jcs, purl, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(b)
+                .bind(scan_run.as_str())
+                .bind(item.dedup_key.as_str())
+                .bind(item.winner_id.as_str())
+                .bind(codec::encode_list(&item.withheld_aliases)?)
+                .bind(item.purl.as_str())
+                .bind(item.status.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+        }
+        Write::UpsertFindings {
+            engagement,
+            scan_run,
+            findings,
+        } => {
+            for finding in findings {
+                sqlx::query(
+                    "INSERT INTO finding (boundary_id, id, engagement_id, dedup_key, kind, status, \
+                     first_seen_run, last_seen_run, version) VALUES (?, ?, ?, ?, ?, 'new', ?, ?, 1) \
+                     ON CONFLICT (boundary_id, id) DO UPDATE SET \
+                     last_seen_run = excluded.last_seen_run, version = finding.version + 1 \
+                     WHERE finding.engagement_id = excluded.engagement_id \
+                     AND finding.dedup_key = excluded.dedup_key",
+                )
+                .bind(b)
+                .bind(finding.id.as_str())
+                .bind(engagement.as_str())
+                .bind(finding.dedup_key.as_str())
+                .bind(finding.kind.as_str())
+                .bind(scan_run.as_str())
+                .bind(scan_run.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(|error| match db_error(error) {
+                    StoreError::Conflict { .. } => StoreError::Integrity(format!(
+                        "finding {} does not match its dedup key",
+                        finding.id
+                    )),
+                    other => other,
+                })?;
+            }
+        }
+        Write::PutRanking(ranking) => {
+            sqlx::query(
+                "INSERT INTO ranking_run (boundary_id, scan_run_id, policy_id, policy_version, \
+                 policy_sha256, ordering_coverage_jcs) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(ranking.scan_run.as_str())
+            .bind(ranking.policy_id.as_str())
+            .bind(i64::from(ranking.policy_version))
+            .bind(ranking.policy_sha256.to_string())
+            .bind(ranking.ordering_coverage_jcs.as_str())
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            for item in ranking.items {
+                sqlx::query(
+                    "INSERT INTO ranking (boundary_id, scan_run_id, finding_id, position, tier, \
+                     explanation_jcs) VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(b)
+                .bind(ranking.scan_run.as_str())
+                .bind(item.finding.as_str())
+                .bind(i64::from(item.position))
+                .bind(i64::from(item.tier))
+                .bind(item.explanation_jcs.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+        }
+        Write::PutAdvisorySource(source) => {
+            if let Some(existing) = read::source_in(&mut *conn, boundary, &source.id).await?
+                && existing.kind != source.kind
+            {
+                return Err(StoreError::Integrity(format!(
+                    "advisory source {} is {}, not {}",
+                    source.id, existing.kind, source.kind
+                )));
+            }
+            sqlx::query(
+                "INSERT INTO advisory_source (boundary_id, id, kind, ecosystem, state) \
+                 VALUES (?, ?, ?, ?, ?) ON CONFLICT (boundary_id, id) DO UPDATE SET \
+                 ecosystem = excluded.ecosystem, state = excluded.state",
+            )
+            .bind(b)
+            .bind(source.id.as_str())
+            .bind(source.kind.as_str())
+            .bind(source.ecosystem.as_deref())
+            .bind(source.state.as_str())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutAdvisoryRevision(revision) => put_revision(conn, boundary, revision).await?,
+        Write::PutKev { source_id, entries } => {
+            require_live(conn, boundary, &source_id, AdvisorySourceKind::Kev).await?;
+            for entry in entries {
+                sqlx::query(
+                    "INSERT INTO kev_entry (boundary_id, cve_id, date_added, catalog_version, \
+                     source_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT (boundary_id, cve_id) DO UPDATE \
+                     SET date_added = excluded.date_added, \
+                     catalog_version = excluded.catalog_version, source_id = excluded.source_id",
+                )
+                .bind(b)
+                .bind(entry.cve_id.as_str())
+                .bind(entry.date_added.as_str())
+                .bind(entry.catalog_version.as_str())
+                .bind(source_id.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+        }
+        Write::PutEpss { source_id, scores } => {
+            require_live(conn, boundary, &source_id, AdvisorySourceKind::Epss).await?;
+            for score in scores {
+                sqlx::query(
+                    "INSERT INTO epss_score (boundary_id, cve_id, score_pcm, percentile_pcm, \
+                     score_date, model_version, source_id) VALUES (?, ?, ?, ?, ?, ?, ?) \
+                     ON CONFLICT (boundary_id, cve_id) DO UPDATE SET \
+                     score_pcm = excluded.score_pcm, percentile_pcm = excluded.percentile_pcm, \
+                     score_date = excluded.score_date, model_version = excluded.model_version, \
+                     source_id = excluded.source_id",
+                )
+                .bind(b)
+                .bind(score.cve_id.as_str())
+                .bind(i64::from(score.score.pcm()))
+                .bind(i64::from(score.percentile.pcm()))
+                .bind(score.score_date.as_str())
+                .bind(score.model_version.as_str())
+                .bind(source_id.as_str())
+                .execute(&mut *conn)
+                .await
+                .map_err(db_error)?;
+            }
+        }
+        Write::PutSyncRun(run) => {
+            sqlx::query(
+                "INSERT INTO sync_run (boundary_id, id, source_id, input_sha256, status, processed, \
+                 skipped, quarantined, unattached, started_at, finished_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (boundary_id, id) DO UPDATE \
+                 SET status = excluded.status, processed = excluded.processed, \
+                 skipped = excluded.skipped, quarantined = excluded.quarantined, \
+                 unattached = excluded.unattached, finished_at = excluded.finished_at",
+            )
+            .bind(b)
+            .bind(run.id.as_str())
+            .bind(run.source_id.as_str())
+            .bind(run.input_sha256.to_string())
+            .bind(run.status.as_str())
+            .bind(int(run.processed)?)
+            .bind(int(run.skipped)?)
+            .bind(int(run.quarantined)?)
+            .bind(int(run.unattached)?)
+            .bind(run.started_at.to_string())
+            .bind(run.finished_at.map(|t| t.to_string()))
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::EnqueueJob(job) => {
+            sqlx::query(
+                "INSERT OR IGNORE INTO job (boundary_id, id, kind, idempotency_key, state, \
+                 payload_jcs, fencing_token, attempts, not_before) \
+                 VALUES (?, ?, ?, ?, 'queued', ?, 0, 0, ?)",
+            )
+            .bind(b)
+            .bind(job.id.as_str())
+            .bind(job.kind.as_str())
+            .bind(job.idempotency_key.as_str())
+            .bind(job.payload_jcs.as_str())
+            .bind(job.not_before.to_string())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutRetentionPolicy(policy) => {
+            sqlx::query(
+                "INSERT INTO retention_policy (boundary_id, id, policy_jcs, sha256, signature, \
+                 approved_by, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(policy.id.as_str())
+            .bind(policy.policy_jcs.as_str())
+            .bind(policy.sha256.to_string())
+            .bind(policy.signature.as_slice())
+            .bind(policy.approved_by.as_str())
+            .bind(policy.loaded_at.to_string())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PutLegalHold(hold) => {
+            sqlx::query(
+                "INSERT INTO legal_hold (boundary_id, id, subject_kind, subject_id, placed_by, \
+                 reason, placed_at, released_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (boundary_id, id) DO UPDATE SET released_at = excluded.released_at",
+            )
+            .bind(b)
+            .bind(hold.id.as_str())
+            .bind(hold.subject_kind.as_str())
+            .bind(hold.subject_id.as_str())
+            .bind(hold.placed_by.as_str())
+            .bind(hold.reason.as_str())
+            .bind(hold.placed_at.to_string())
+            .bind(hold.released_at.map(|t| t.to_string()))
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::PurgeBlobContent { blake3, at } => {
+            let done = sqlx::query(
+                "UPDATE blob SET content = NULL, purged_at = ? WHERE boundary_id = ? \
+                 AND blake3 = ? AND purged_at IS NULL",
+            )
+            .bind(at.to_string())
+            .bind(b)
+            .bind(blake3.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                let exists = sqlx::query("SELECT 1 FROM blob WHERE boundary_id = ? AND blake3 = ?")
+                    .bind(b)
+                    .bind(blake3.to_string())
+                    .fetch_optional(conn)
+                    .await
+                    .map_err(db_error)?;
+                if exists.is_none() {
+                    return Err(StoreError::NotFound(format!("blob {blake3}")));
+                }
+            }
+        }
+        other => {
+            return Err(rejected(format!(
+                "write not supported by this backend: {other:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn append_evidence(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    expected_head: Option<ChainHead>,
+    link: EvidenceLink,
+) -> StoreResult<()> {
+    if &link.boundary != boundary {
+        return Err(rejected("evidence link belongs to another boundary"));
+    }
+    let entity = format!("evidence chain of {}", link.engagement);
+    let current = read::evidence_head_in(&mut *conn, boundary, &link.engagement).await?;
+    if current != expected_head {
+        return Err(StoreError::head_conflict(
+            entity,
+            expected_head.as_ref(),
+            current.as_ref(),
+        ));
+    }
+    let expected_prev = match &expected_head {
+        Some(head) => head.link_hash,
+        None => corro_model::chain::evidence_genesis(boundary, &link.engagement)
+            .map_err(|e| StoreError::Integrity(e.to_string()))?,
+    };
+    let expected_seq = expected_head.map_or(1, |head| head.seq + 1);
+    let hash = link
+        .compute_hash()
+        .map_err(|e| StoreError::Integrity(e.to_string()))?;
+    if link.seq != expected_seq || link.prev != expected_prev || hash != link.link_hash {
+        return Err(StoreError::Integrity(format!(
+            "evidence link {} does not extend the chain of {}",
+            link.seq, link.engagement
+        )));
+    }
+    sqlx::query(
+        "INSERT INTO evidence_link (boundary_id, engagement_id, seq, prev, content_sha256, \
+         content_blake3, content_type, size, captured_at, producer, retention_class, \
+         idempotency_key, link_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(boundary.as_str())
+    .bind(link.engagement.as_str())
+    .bind(int(link.seq)?)
+    .bind(link.prev.to_string())
+    .bind(link.content_sha256.to_string())
+    .bind(link.content_blake3.to_string())
+    .bind(link.content_type.as_str())
+    .bind(int(link.size)?)
+    .bind(link.captured_at.to_string())
+    .bind(link.producer.as_str())
+    .bind(link.retention_class.as_str())
+    .bind(link.idempotency_key.as_str())
+    .bind(link.link_hash.to_string())
+    .execute(conn)
+    .await
+    .map_err(|error| match db_error(error) {
+        StoreError::Conflict { .. } => StoreError::Conflict {
+            entity: format!("evidence idempotency key {:?}", link.idempotency_key),
+            expected: "unused".to_owned(),
+            found: "already sealed".to_owned(),
+        },
+        other => other,
+    })?;
+    Ok(())
+}
+
+async fn put_blob(conn: &mut SqliteConnection, b: &str, blob: BlobWrite) -> StoreResult<()> {
+    let actual_blake3 =
+        corro_model::Blake3Digest::from_bytes(*blake3::hash(&blob.bytes).as_bytes());
+    if actual_blake3 != blob.blake3 || sha256(&blob.bytes) != blob.sha256 {
+        return Err(StoreError::Integrity(format!(
+            "blob {} does not match its digests",
+            blob.blake3
+        )));
+    }
+    let existing = sqlx::query("SELECT sha256 FROM blob WHERE boundary_id = ? AND blake3 = ?")
+        .bind(b)
+        .bind(blob.blake3.to_string())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_error)?;
+    if existing.is_some() {
+        // Content-addressed: the same key is the same content. A purged blob stays purged.
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO blob (boundary_id, blake3, sha256, size, content, retention_class, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(b)
+    .bind(blob.blake3.to_string())
+    .bind(blob.sha256.to_string())
+    .bind(int(blob.bytes.len() as u64)?)
+    .bind(blob.bytes)
+    .bind(blob.retention_class.as_str())
+    .bind(blob.created_at.to_string())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn require_live(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    source_id: &str,
+    kind: AdvisorySourceKind,
+) -> StoreResult<()> {
+    let source = read::source_in(conn, boundary, source_id)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("advisory source {source_id}")))?;
+    if source.kind != kind {
+        return Err(rejected(format!(
+            "advisory source {source_id} is {}, not {kind}",
+            source.kind
+        )));
+    }
+    if source.state != corro_store::SourceState::Live {
+        return Err(rejected(format!(
+            "advisory source {source_id} is {}; only live sources accept writes",
+            source.state
+        )));
+    }
+    Ok(())
+}
+
+async fn put_revision(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    revision: AdvisoryRevisionRecord,
+) -> StoreResult<()> {
+    let b = boundary.as_str();
+    require_live(
+        &mut *conn,
+        boundary,
+        &revision.source_id,
+        AdvisorySourceKind::Osv,
+    )
+    .await?;
+    if sha256(revision.doc_jcs.as_bytes()) != revision.doc_sha256 {
+        return Err(StoreError::Integrity(format!(
+            "advisory {} does not match its hash",
+            revision.advisory_id
+        )));
+    }
+    let existing = sqlx::query(
+        "SELECT doc_sha256 FROM advisory_revision WHERE boundary_id = ? AND advisory_id = ? \
+         AND modified = ?",
+    )
+    .bind(b)
+    .bind(revision.advisory_id.as_str())
+    .bind(revision.modified.to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    if let Some(row) = existing {
+        let found = codec::digest(&row, "doc_sha256")?;
+        if found == revision.doc_sha256 {
+            return Ok(());
+        }
+        return Err(StoreError::Conflict {
+            entity: format!(
+                "advisory {} modified {}",
+                revision.advisory_id, revision.modified
+            ),
+            expected: revision.doc_sha256.to_string(),
+            found: found.to_string(),
+        });
+    }
+    sqlx::query(
+        "INSERT INTO advisory_revision (boundary_id, advisory_id, modified, source_id, doc_sha256, \
+         doc_jcs, sync_run_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(b)
+    .bind(revision.advisory_id.as_str())
+    .bind(revision.modified.to_string())
+    .bind(revision.source_id.as_str())
+    .bind(revision.doc_sha256.to_string())
+    .bind(revision.doc_jcs.as_str())
+    .bind(revision.sync_run.as_str())
+    .execute(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    for affected in &revision.affected {
+        sqlx::query(
+            "INSERT OR IGNORE INTO advisory_affected (boundary_id, advisory_id, doc_sha256, \
+             ecosystem, package, ranges_jcs, versions_jcs) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(b)
+        .bind(revision.advisory_id.as_str())
+        .bind(revision.doc_sha256.to_string())
+        .bind(affected.ecosystem.as_str())
+        .bind(affected.package.as_str())
+        .bind(affected.ranges_jcs.as_str())
+        .bind(affected.versions_jcs.as_str())
+        .execute(&mut *conn)
+        .await
+        .map_err(db_error)?;
+    }
+    for alias in &revision.aliases {
+        sqlx::query(
+            "INSERT OR IGNORE INTO advisory_alias (boundary_id, advisory_id, alias) VALUES (?, ?, ?)",
+        )
+        .bind(b)
+        .bind(revision.advisory_id.as_str())
+        .bind(alias.as_str())
+        .execute(&mut *conn)
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}

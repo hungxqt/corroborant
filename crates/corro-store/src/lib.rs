@@ -1,51 +1,53 @@
 //! One storage abstraction for local and server backends (R-13).
 //!
-//! Every mutation goes through [`Store::commit`], which applies a
-//! [`UnitOfWork`] and appends its audit entry as the last statement of the same
-//! transaction (INV-52). M2 adds the full P0 write set, reads and `WorkQueue`.
-//! `Future` comes from the Rust 2024 prelude.
+//! Every mutation goes through [`Store::commit`] (or [`WorkQueue::complete`]),
+//! which applies a [`UnitOfWork`] and appends its audit entry as the last
+//! statement of the same transaction (INV-52): there is no write API that
+//! skips the audit. Refusals use [`Store::append_audit`] on its own, because
+//! their audit is best-effort (INV-10). Every call takes a [`BoundaryId`]
+//! (INV-95); records never cross boundaries. `Future` comes from the Rust 2024
+//! prelude.
 
+pub mod records;
+
+pub use corro_model::{AuditDraft, AuditLink, AuditOutcome, ChainHead, EvidenceLink};
 use corro_model::{
-    BoundaryId, Digest32, EngagementId, EngagementStatus, PrincipalId, UtcTimestamp,
+    Blake3Digest, BoundaryId, Digest32, EngagementId, EngagementStatus, FindingId, JobId,
+    PrincipalId, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp,
 };
+pub use records::*;
 
-/// Outcome recorded in an audit entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuditOutcome {
-    /// The action was allowed and committed.
-    Allowed,
-    /// The action was refused.
-    Refused,
-    /// A fact was recorded; no decision was involved.
-    Recorded,
-}
-
-/// An audit entry to append; the store assigns its sequence and chain hash (INV-51).
+/// One state change inside a unit of work. Each aggregate write states the
+/// version (or chain head) the caller read, for optimistic concurrency.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditDraft {
-    /// The acting principal.
-    pub actor: PrincipalId,
-    /// Stable action name, for example `engagement.activate`.
-    pub action: String,
-    /// Outcome.
-    pub outcome: AuditOutcome,
-    /// Stable refusal code, when refused.
-    pub reason: Option<&'static str>,
-    /// Decision time.
-    pub at: UtcTimestamp,
-}
-
-/// One state change inside a unit of work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Write {
-    /// Stores a content-addressed blob (idempotent by digest).
-    PutBlob {
-        /// SHA-256 of `bytes`.
-        sha256: Digest32,
-        /// Content.
-        bytes: Vec<u8>,
+    /// Creates the boundary (once).
+    PutBoundary(BoundaryRecord),
+    /// Creates a principal (once).
+    PutPrincipal(PrincipalRecord),
+    /// Enrols a credential (once).
+    PutCredential(CredentialRecord),
+    /// Revokes a credential.
+    RevokeCredential {
+        /// SHA-256 of the credential's public key.
+        key_sha256: Digest32,
+        /// Revocation time.
+        at: UtcTimestamp,
     },
-    /// Sets an engagement's status if its version still matches (optimistic concurrency).
+    /// Grants a role (idempotent).
+    PutRoleBinding(RoleBinding),
+    /// Records an acceptable-use acceptance (idempotent for the same text).
+    PutAupAcceptance(AupAcceptance),
+    /// Creates (`expected_version = None`) or replaces an engagement; the store
+    /// sets the version to 1 on creation and to `expected + 1` on replacement.
+    PutEngagement {
+        /// The engagement; its `version` field is ignored.
+        record: EngagementRecord,
+        /// Version the caller read, or `None` when the engagement must not exist.
+        expected_version: Option<u64>,
+    },
+    /// Changes an engagement's status if its version still matches.
     SetEngagementStatus {
         /// Engagement.
         engagement: EngagementId,
@@ -53,6 +55,96 @@ pub enum Write {
         expected_version: u64,
         /// New status.
         status: EngagementStatus,
+        /// Transition time (sets `archived_at` when archiving).
+        at: UtcTimestamp,
+    },
+    /// Appends a link to an engagement's evidence chain if the head still matches.
+    AppendEvidence {
+        /// Head the caller read (`None` for an empty chain).
+        expected_head: Option<ChainHead>,
+        /// The link, built on `expected_head`.
+        link: EvidenceLink,
+    },
+    /// Stores a signed evidence checkpoint.
+    PutEvidenceCheckpoint(EvidenceCheckpoint),
+    /// Stores a content-addressed blob (idempotent by BLAKE3).
+    PutBlob(BlobWrite),
+    /// Creates or updates a scan run.
+    PutScanRun(ScanRunRecord),
+    /// Stores a producer manifest; a second manifest for the same producer is rejected.
+    PutProducerManifest {
+        /// Scan run.
+        scan_run: ScanRunId,
+        /// The manifest.
+        manifest: ProducerManifestRecord,
+    },
+    /// Stores a run's component inventory.
+    PutComponents {
+        /// Scan run.
+        scan_run: ScanRunId,
+        /// Components.
+        components: Vec<ComponentRecord>,
+        /// Dependency edges.
+        edges: Vec<ComponentEdge>,
+    },
+    /// Stores a run's coverage entries.
+    PutCoverage {
+        /// Scan run.
+        scan_run: ScanRunId,
+        /// Entries.
+        entries: Vec<CoverageEntry>,
+    },
+    /// Stores a run's vulnerability matches.
+    PutMatches {
+        /// Scan run.
+        scan_run: ScanRunId,
+        /// Matches.
+        matches: Vec<VulnMatch>,
+    },
+    /// Inserts new findings and updates existing ones in place (`last_seen_run`).
+    UpsertFindings {
+        /// Engagement.
+        engagement: EngagementId,
+        /// The run that saw them.
+        scan_run: ScanRunId,
+        /// Findings.
+        findings: Vec<FindingUpsert>,
+    },
+    /// Stores a run's ranking.
+    PutRanking(RankingRecord),
+    /// Creates or updates an advisory source.
+    PutAdvisorySource(AdvisorySourceRecord),
+    /// Stores an advisory revision; the source must be live (INV-21). The
+    /// same revision with the same content is a no-op (INV-23).
+    PutAdvisoryRevision(AdvisoryRevisionRecord),
+    /// Stores KEV entries; the source must be live.
+    PutKev {
+        /// Source.
+        source_id: String,
+        /// Entries (upserted by CVE).
+        entries: Vec<KevRecord>,
+    },
+    /// Stores EPSS scores; the source must be live.
+    PutEpss {
+        /// Source.
+        source_id: String,
+        /// Scores (upserted by CVE).
+        scores: Vec<EpssRecord>,
+    },
+    /// Creates or updates a sync run.
+    PutSyncRun(SyncRunRecord),
+    /// Enqueues a job; an existing job with the same id is left unchanged.
+    EnqueueJob(JobSpec),
+    /// Stores a retention policy.
+    PutRetentionPolicy(RetentionPolicyRecord),
+    /// Stores a legal hold.
+    PutLegalHold(LegalHoldRecord),
+    /// Removes a blob's content and keeps its hashes (retention purge).
+    PurgeBlobContent {
+        /// The blob.
+        blake3: Blake3Digest,
+        /// Purge time.
+        at: UtcTimestamp,
     },
 }
 
@@ -83,6 +175,12 @@ impl UnitOfWork {
         self
     }
 
+    /// Appends a write, by value.
+    pub fn with(mut self, write: Write) -> Self {
+        self.writes.push(write);
+        self
+    }
+
     /// The writes in application order.
     pub fn writes(&self) -> &[Write] {
         &self.writes
@@ -100,15 +198,15 @@ impl UnitOfWork {
 /// Storage errors.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
-    /// Optimistic-concurrency conflict.
-    #[error("version conflict on {entity}: expected {expected}, found {found}")]
+    /// Optimistic-concurrency conflict (version or chain head).
+    #[error("conflict on {entity}: expected {expected}, found {found}")]
     Conflict {
         /// Entity description.
         entity: String,
-        /// Version the caller read.
-        expected: u64,
-        /// Version found.
-        found: u64,
+        /// What the caller expected.
+        expected: String,
+        /// What the store found.
+        found: String,
     },
     /// A terminal write carried a stale fencing token.
     #[error("stale fencing token")]
@@ -116,12 +214,50 @@ pub enum StoreError {
     /// The entity does not exist in this boundary.
     #[error("not found: {0}")]
     NotFound(String),
+    /// A write's precondition does not hold (for example a source that is not live).
+    #[error("write rejected: {0}")]
+    Rejected(String),
     /// The backend is unavailable.
     #[error("backend unavailable: {0}")]
     Unavailable(String),
-    /// Stored data failed an integrity check.
+    /// Stored or submitted data failed an integrity check.
     #[error("integrity violation: {0}")]
     Integrity(String),
+}
+
+impl StoreError {
+    /// A version conflict.
+    pub fn version_conflict(
+        entity: impl Into<String>,
+        expected: Option<u64>,
+        found: Option<u64>,
+    ) -> Self {
+        let show = |v: Option<u64>| v.map_or_else(|| "none".to_owned(), |v| v.to_string());
+        Self::Conflict {
+            entity: entity.into(),
+            expected: show(expected),
+            found: show(found),
+        }
+    }
+
+    /// A chain-head conflict.
+    pub fn head_conflict(
+        entity: impl Into<String>,
+        expected: Option<&ChainHead>,
+        found: Option<&ChainHead>,
+    ) -> Self {
+        let show = |h: Option<&ChainHead>| {
+            h.map_or_else(
+                || "empty".to_owned(),
+                |h| format!("{}@{}", h.seq, h.link_hash),
+            )
+        };
+        Self::Conflict {
+            entity: entity.into(),
+            expected: show(expected),
+            found: show(found),
+        }
+    }
 }
 
 /// Receipt of a committed unit of work.
@@ -133,22 +269,307 @@ pub struct CommitReceipt {
     pub audit_hash: Digest32,
 }
 
-/// The storage contract shared by every backend.
+/// Result of a store operation.
+pub type StoreResult<T> = Result<T, StoreError>;
+
+/// The storage contract shared by every backend. Reads return rows in a
+/// documented, deterministic order.
 pub trait Store: Send + Sync {
-    /// Applies `work`, then appends `audit` last, atomically (INV-52).
+    /// Applies `work`, then appends `audit` last, atomically (INV-52). Any
+    /// failure, including of the audit append, rolls everything back.
     fn commit(
         &self,
         boundary: &BoundaryId,
         work: UnitOfWork,
         audit: AuditDraft,
-    ) -> impl Future<Output = Result<CommitReceipt, StoreError>> + Send;
+    ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send;
 
     /// Appends an audit entry on its own; used for refusals, where audit is best-effort (INV-10).
     fn append_audit(
         &self,
         boundary: &BoundaryId,
         audit: AuditDraft,
-    ) -> impl Future<Output = Result<CommitReceipt, StoreError>> + Send;
+    ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send;
+
+    /// Every boundary in the store, by id.
+    fn list_boundaries(&self) -> impl Future<Output = StoreResult<Vec<BoundaryRecord>>> + Send;
+
+    /// The boundary record.
+    fn get_boundary(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Option<BoundaryRecord>>> + Send;
+
+    /// The head of the boundary's audit chain.
+    fn audit_head(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Option<ChainHead>>> + Send;
+
+    /// Audit links with `seq >= from_seq`, by sequence, at most `limit`.
+    fn audit_links(
+        &self,
+        boundary: &BoundaryId,
+        from_seq: u64,
+        limit: u32,
+    ) -> impl Future<Output = StoreResult<Vec<AuditLink>>> + Send;
+
+    /// The head of an engagement's evidence chain.
+    fn evidence_head(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Option<ChainHead>>> + Send;
+
+    /// Evidence links with `seq >= from_seq`, by sequence, at most `limit`.
+    fn evidence_links(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+        from_seq: u64,
+        limit: u32,
+    ) -> impl Future<Output = StoreResult<Vec<EvidenceLink>>> + Send;
+
+    /// The evidence link sealed with `idempotency_key`, if any.
+    fn evidence_link_by_key(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+        idempotency_key: &str,
+    ) -> impl Future<Output = StoreResult<Option<EvidenceLink>>> + Send;
+
+    /// The checkpoint with the highest sequence number.
+    fn latest_evidence_checkpoint(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Option<EvidenceCheckpoint>>> + Send;
+
+    /// A blob by its BLAKE3 key.
+    fn get_blob(
+        &self,
+        boundary: &BoundaryId,
+        blake3: &Blake3Digest,
+    ) -> impl Future<Output = StoreResult<Option<Blob>>> + Send;
+
+    /// Unpurged blobs of `class` written before `created_before`, by BLAKE3.
+    fn retention_due(
+        &self,
+        boundary: &BoundaryId,
+        class: RetentionClass,
+        created_before: UtcTimestamp,
+    ) -> impl Future<Output = StoreResult<Vec<Blake3Digest>>> + Send;
+
+    /// Every principal, by id.
+    fn principals(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<PrincipalRecord>>> + Send;
+
+    /// A credential by the SHA-256 of its public key.
+    fn credential(
+        &self,
+        boundary: &BoundaryId,
+        key_sha256: &Digest32,
+    ) -> impl Future<Output = StoreResult<Option<CredentialRecord>>> + Send;
+
+    /// The roles of a principal, in role order.
+    fn role_bindings(
+        &self,
+        boundary: &BoundaryId,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = StoreResult<Vec<Role>>> + Send;
+
+    /// A principal's acceptable-use acceptances, by version.
+    fn aup_acceptances(
+        &self,
+        boundary: &BoundaryId,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = StoreResult<Vec<AupAcceptance>>> + Send;
+
+    /// An engagement by id.
+    fn get_engagement(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Option<EngagementRecord>>> + Send;
+
+    /// Every engagement, by slug.
+    fn list_engagements(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<EngagementRecord>>> + Send;
+
+    /// A scan run by id.
+    fn scan_run(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Option<ScanRunRecord>>> + Send;
+
+    /// An engagement's scan runs, by ordinal.
+    fn scan_runs(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<ScanRunRecord>>> + Send;
+
+    /// A run's producer manifests, by producer.
+    fn producer_manifests(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Vec<ProducerManifestRecord>>> + Send;
+
+    /// A run's components, by purl.
+    fn components(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Vec<ComponentRecord>>> + Send;
+
+    /// A run's dependency edges, by parent then child.
+    fn component_edges(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Vec<ComponentEdge>>> + Send;
+
+    /// A run's coverage entries, by dimension, subject and reason.
+    fn coverage(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Vec<CoverageEntry>>> + Send;
+
+    /// A run's vulnerability matches, by dedup key.
+    fn matches(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Vec<VulnMatch>>> + Send;
+
+    /// An engagement's findings, by dedup key.
+    fn findings(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingRecord>>> + Send;
+
+    /// A finding by id.
+    fn finding(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Option<FindingRecord>>> + Send;
+
+    /// A run's ranking, items by position.
+    fn ranking(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Option<RankingRecord>>> + Send;
+
+    /// Every advisory source, by id.
+    fn advisory_sources(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisorySourceRecord>>> + Send;
+
+    /// Every affected-package row for `(ecosystem, package)` across all
+    /// revisions and sources (INV-18), by advisory id, modified time and hash.
+    fn advisory_affected(
+        &self,
+        boundary: &BoundaryId,
+        ecosystem: &str,
+        package: &str,
+    ) -> impl Future<Output = StoreResult<Vec<AffectedRevision>>> + Send;
+
+    /// Every revision of an advisory, by modified time (affected rows and aliases included).
+    fn advisory_revisions(
+        &self,
+        boundary: &BoundaryId,
+        advisory_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRevisionRecord>>> + Send;
+
+    /// The aliases of an advisory across all revisions, sorted and de-duplicated.
+    fn advisory_aliases(
+        &self,
+        boundary: &BoundaryId,
+        advisory_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<String>>> + Send;
+
+    /// The KEV entry of a CVE.
+    fn kev(
+        &self,
+        boundary: &BoundaryId,
+        cve_id: &str,
+    ) -> impl Future<Output = StoreResult<Option<KevRecord>>> + Send;
+
+    /// The EPSS score of a CVE.
+    fn epss(
+        &self,
+        boundary: &BoundaryId,
+        cve_id: &str,
+    ) -> impl Future<Output = StoreResult<Option<EpssRecord>>> + Send;
+
+    /// A sync run by id.
+    fn sync_run(
+        &self,
+        boundary: &BoundaryId,
+        sync_run: &SyncRunId,
+    ) -> impl Future<Output = StoreResult<Option<SyncRunRecord>>> + Send;
+
+    /// Every source with its latest sync run, by source id.
+    fn catalogue_status(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<SourceStatus>>> + Send;
+
+    /// A job by id.
+    fn job(
+        &self,
+        boundary: &BoundaryId,
+        job: &JobId,
+    ) -> impl Future<Output = StoreResult<Option<JobRecord>>> + Send;
+
+    /// Every retention policy, by load time then id.
+    fn retention_policies(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<RetentionPolicyRecord>>> + Send;
+
+    /// Every legal hold, by placement time then id.
+    fn legal_holds(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<LegalHoldRecord>>> + Send;
+}
+
+/// The job queue (INV-105): deterministic job ids, leases with fencing tokens.
+pub trait WorkQueue: Send + Sync {
+    /// Claims the next runnable job of `kinds` (queued, or leased with an
+    /// expired lease, and `not_before <= now`), by `not_before` then id.
+    /// Every claim increments the job's fencing token.
+    fn claim(
+        &self,
+        worker: &WorkerId,
+        kinds: &[JobKind],
+        lease_seconds: u32,
+        now: UtcTimestamp,
+    ) -> impl Future<Output = StoreResult<Option<ClaimedJob>>> + Send;
+
+    /// Ends a claimed job and applies `work` with its audit, atomically. A
+    /// token other than the job's current one fails with [`StoreError::Fenced`].
+    fn complete(
+        &self,
+        boundary: &BoundaryId,
+        job: &JobId,
+        fencing_token: u64,
+        outcome: JobOutcome,
+        work: UnitOfWork,
+        audit: AuditDraft,
+    ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send;
 }
 
 #[cfg(test)]
@@ -156,24 +577,34 @@ mod tests {
     use super::*;
 
     fn audit() -> AuditDraft {
-        AuditDraft {
-            actor: PrincipalId::parse("prn-00000000000000000000000000000000").unwrap(),
-            action: "engagement.activate".to_owned(),
-            outcome: AuditOutcome::Allowed,
-            reason: None,
-            at: UtcTimestamp::from_unix_micros(0).unwrap(),
-        }
+        AuditDraft::new(
+            PrincipalId::parse("prn-00000000000000000000000000000000").unwrap(),
+            "engagement.activate",
+            "eng-00000000000000000000000000000000",
+            AuditOutcome::Allowed,
+            UtcTimestamp::from_unix_micros(0).unwrap(),
+        )
     }
 
     #[test]
     fn audit_is_the_last_statement_of_a_unit_of_work() {
-        let mut work = UnitOfWork::new();
-        work.push(Write::PutBlob {
+        let blob = BlobWrite {
+            blake3: Blake3Digest::from_bytes([1; 32]),
             sha256: corro_model::sha256(b"blob"),
             bytes: b"blob".to_vec(),
-        });
+            retention_class: RetentionClass::RawOutput,
+            created_at: UtcTimestamp::from_unix_micros(0).unwrap(),
+        };
+        let work =
+            UnitOfWork::new()
+                .with(Write::PutBlob(blob.clone()))
+                .with(Write::PurgeBlobContent {
+                    blake3: blob.blake3,
+                    at: UtcTimestamp::from_unix_micros(1).unwrap(),
+                });
         let statements = work.into_statements(audit());
-        assert_eq!(statements.len(), 2);
+        assert_eq!(statements.len(), 3);
+        assert!(matches!(statements[0], Statement::Write(Write::PutBlob(_))));
         assert!(matches!(statements.last(), Some(Statement::AppendAudit(_))));
     }
 
@@ -181,5 +612,24 @@ mod tests {
     fn an_empty_unit_of_work_still_appends_its_audit() {
         let statements = UnitOfWork::new().into_statements(audit());
         assert_eq!(statements, vec![Statement::AppendAudit(audit())]);
+    }
+
+    #[test]
+    fn conflicts_describe_both_sides() {
+        let error = StoreError::version_conflict("engagement eng-x", Some(2), Some(3));
+        assert_eq!(
+            error.to_string(),
+            "conflict on engagement eng-x: expected 2, found 3"
+        );
+        let head = ChainHead {
+            seq: 4,
+            link_hash: Digest32::from_bytes([0; 32]),
+        };
+        let error = StoreError::head_conflict("evidence", None, Some(&head));
+        assert!(
+            error
+                .to_string()
+                .contains("expected empty, found 4@sha256:")
+        );
     }
 }

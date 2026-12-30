@@ -39,6 +39,9 @@ pub enum TimeError {
 pub struct UtcTimestamp(i64);
 
 impl UtcTimestamp {
+    /// 1970-01-01T00:00:00.000000Z.
+    pub const EPOCH: Self = Self(0);
+
     /// Builds a timestamp from microseconds since the Unix epoch.
     pub fn from_unix_micros(micros: i64) -> Result<Self, TimeError> {
         if (MIN_MICROS..=MAX_MICROS).contains(&micros) {

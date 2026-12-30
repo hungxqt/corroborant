@@ -1,0 +1,520 @@
+//! SQLite write semantics beyond the shared conformance cases (M2 2.3).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use corro_model::{
+    AuditDraft, AuditOutcome, Blake3Digest, BoundaryId, EngagementId, EngagementStatus, EpssPcm,
+    FindingId, PrincipalId, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp, sha256,
+};
+use corro_store::{
+    AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord, BlobWrite,
+    BoundaryRecord, CredentialKind, CredentialRecord, EngagementRecord, EpssRecord, FindingUpsert,
+    KevRecord, PrincipalKind, PrincipalRecord, RankingItem, RankingRecord, ScanRunRecord,
+    ScanStatus, SourceState, Store, StoreError, SyncRunRecord, SyncStatus, UnitOfWork, Write,
+};
+use corro_store_sqlite::SqliteStore;
+use corro_testkit::at_seconds;
+use serde_json::json;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: SqliteStore,
+    boundary: BoundaryId,
+    actor: PrincipalId,
+}
+
+fn audit(fixture: &Fixture, action: &str) -> AuditDraft {
+    AuditDraft::new(
+        fixture.actor.clone(),
+        action,
+        "test",
+        AuditOutcome::Recorded,
+        at_seconds(100),
+    )
+}
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("store.sqlite"), at_seconds(0))
+        .await
+        .unwrap();
+    let boundary = BoundaryId::derive(&json!({"install_key": "writes"})).unwrap();
+    let actor = PrincipalId::derive(&json!({"boundary": boundary, "kind": "human"})).unwrap();
+    let fixture = Fixture {
+        _dir: dir,
+        store,
+        boundary: boundary.clone(),
+        actor: actor.clone(),
+    };
+    let work = UnitOfWork::new()
+        .with(Write::PutBoundary(BoundaryRecord {
+            id: boundary,
+            kind: "local".into(),
+            install_key_fp: "fp".into(),
+            created_at: at_seconds(0),
+        }))
+        .with(Write::PutPrincipal(PrincipalRecord {
+            id: actor,
+            kind: PrincipalKind::DeploymentOperator,
+            display_name: "Operator".into(),
+            created_at: at_seconds(0),
+        }));
+    fixture
+        .store
+        .commit(&fixture.boundary, work, audit(&fixture, "boundary.init"))
+        .await
+        .unwrap();
+    fixture
+}
+
+async fn commit(fixture: &Fixture, write: Write) -> Result<(), StoreError> {
+    fixture
+        .store
+        .commit(
+            &fixture.boundary,
+            UnitOfWork::new().with(write),
+            audit(fixture, "test.write"),
+        )
+        .await
+        .map(|_| ())
+}
+
+fn source(id: &str, kind: AdvisorySourceKind, state: SourceState) -> Write {
+    Write::PutAdvisorySource(AdvisorySourceRecord {
+        id: id.into(),
+        kind,
+        ecosystem: (kind == AdvisorySourceKind::Osv).then(|| "npm".to_owned()),
+        state,
+    })
+}
+
+fn sync_run(fixture: &Fixture, source_id: &str) -> SyncRunRecord {
+    SyncRunRecord {
+        id: SyncRunId::derive(&json!({"boundary": fixture.boundary, "source": source_id})).unwrap(),
+        source_id: source_id.into(),
+        input_sha256: sha256(source_id.as_bytes()),
+        status: SyncStatus::Complete,
+        processed: 1,
+        skipped: 0,
+        quarantined: 0,
+        unattached: 0,
+        started_at: at_seconds(50),
+        finished_at: Some(at_seconds(60)),
+    }
+}
+
+fn revision(run: &SyncRunRecord, modified: i64, doc: &str) -> AdvisoryRevisionRecord {
+    AdvisoryRevisionRecord {
+        advisory_id: "GHSA-aaaa-bbbb-cccc".into(),
+        modified: at_seconds(modified),
+        source_id: run.source_id.clone(),
+        doc_sha256: sha256(doc.as_bytes()),
+        doc_jcs: doc.into(),
+        sync_run: run.id.clone(),
+        affected: vec![AdvisoryAffected {
+            ecosystem: "npm".into(),
+            package: "left-pad".into(),
+            ranges_jcs: "[]".into(),
+            versions_jcs: "[\"1.0.0\"]".into(),
+        }],
+        aliases: vec!["CVE-2026-0001".into()],
+    }
+}
+
+#[tokio::test]
+async fn only_live_sources_accept_advisory_writes() {
+    let f = fixture().await;
+    commit(
+        &f,
+        source("osv-npm", AdvisorySourceKind::Osv, SourceState::Live),
+    )
+    .await
+    .unwrap();
+    let run = sync_run(&f, "osv-npm");
+    commit(&f, Write::PutSyncRun(run.clone())).await.unwrap();
+    commit(
+        &f,
+        Write::PutAdvisoryRevision(revision(&run, 10, "{\"v\":1}")),
+    )
+    .await
+    .unwrap();
+    // Identical content is a no-op; a different document for the same revision conflicts.
+    commit(
+        &f,
+        Write::PutAdvisoryRevision(revision(&run, 10, "{\"v\":1}")),
+    )
+    .await
+    .unwrap();
+    let changed = commit(
+        &f,
+        Write::PutAdvisoryRevision(revision(&run, 10, "{\"v\":2}")),
+    )
+    .await;
+    assert!(
+        matches!(changed, Err(StoreError::Conflict { .. })),
+        "{changed:?}"
+    );
+    commit(
+        &f,
+        Write::PutAdvisoryRevision(revision(&run, 20, "{\"v\":2}")),
+    )
+    .await
+    .unwrap();
+
+    let affected = f
+        .store
+        .advisory_affected(&f.boundary, "npm", "left-pad")
+        .await
+        .unwrap();
+    assert_eq!(affected.len(), 2, "every revision stays visible (INV-18)");
+    assert!(affected[0].modified < affected[1].modified);
+    let revisions = f
+        .store
+        .advisory_revisions(&f.boundary, "GHSA-aaaa-bbbb-cccc")
+        .await
+        .unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[0].aliases, ["CVE-2026-0001"]);
+
+    commit(
+        &f,
+        source("osv-npm", AdvisorySourceKind::Osv, SourceState::Disabled),
+    )
+    .await
+    .unwrap();
+    let refused = commit(
+        &f,
+        Write::PutAdvisoryRevision(revision(&run, 30, "{\"v\":3}")),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(StoreError::Rejected(_))),
+        "{refused:?}"
+    );
+    let wrong_kind = commit(
+        &f,
+        source("osv-npm", AdvisorySourceKind::Kev, SourceState::Live),
+    )
+    .await;
+    assert!(
+        matches!(wrong_kind, Err(StoreError::Integrity(_))),
+        "{wrong_kind:?}"
+    );
+}
+
+#[tokio::test]
+async fn kev_and_epss_upsert_by_cve_and_report_catalogue_status() {
+    let f = fixture().await;
+    commit(
+        &f,
+        source("kev", AdvisorySourceKind::Kev, SourceState::Live),
+    )
+    .await
+    .unwrap();
+    commit(
+        &f,
+        source("epss", AdvisorySourceKind::Epss, SourceState::Live),
+    )
+    .await
+    .unwrap();
+    let kev = |version: &str| Write::PutKev {
+        source_id: "kev".into(),
+        entries: vec![KevRecord {
+            cve_id: "CVE-2026-0001".into(),
+            date_added: "2026-11-03".into(),
+            catalog_version: version.into(),
+        }],
+    };
+    commit(&f, kev("2026.12.01")).await.unwrap();
+    commit(&f, kev("2026.12.29")).await.unwrap();
+    let stored = f
+        .store
+        .kev(&f.boundary, "CVE-2026-0001")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.catalog_version, "2026.12.29");
+    let epss_into_kev = commit(
+        &f,
+        Write::PutEpss {
+            source_id: "kev".into(),
+            scores: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(epss_into_kev, Err(StoreError::Rejected(_))));
+    commit(
+        &f,
+        Write::PutEpss {
+            source_id: "epss".into(),
+            scores: vec![EpssRecord {
+                cve_id: "CVE-2026-0001".into(),
+                score: EpssPcm::from_pcm(43).unwrap(),
+                percentile: EpssPcm::from_pcm(9_656).unwrap(),
+                score_date: "2026-12-29".into(),
+                model_version: "v2025.03.14".into(),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let score = f
+        .store
+        .epss(&f.boundary, "CVE-2026-0001")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(score.score.pcm(), 43);
+    assert!(
+        f.store
+            .epss(&f.boundary, "CVE-1999-0001")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    commit(&f, Write::PutSyncRun(sync_run(&f, "kev")))
+        .await
+        .unwrap();
+    let status = f.store.catalogue_status(&f.boundary).await.unwrap();
+    let ids: Vec<&str> = status.iter().map(|s| s.source.id.as_str()).collect();
+    assert_eq!(ids, ["epss", "kev"]);
+    assert!(status[0].latest_sync.is_none());
+    assert_eq!(
+        status[1].latest_sync.as_ref().unwrap().status,
+        SyncStatus::Complete
+    );
+}
+
+fn blob(bytes: &[u8], class: RetentionClass, created: i64) -> BlobWrite {
+    BlobWrite {
+        blake3: Blake3Digest::from_bytes(*blake3::hash(bytes).as_bytes()),
+        sha256: sha256(bytes),
+        bytes: bytes.to_vec(),
+        retention_class: class,
+        created_at: at_seconds(created),
+    }
+}
+
+#[tokio::test]
+async fn blobs_are_content_addressed_and_purge_keeps_hashes() {
+    let f = fixture().await;
+    let raw = blob(b"raw analyzer output", RetentionClass::RawOutput, 10);
+    commit(&f, Write::PutBlob(raw.clone())).await.unwrap();
+    commit(&f, Write::PutBlob(raw.clone())).await.unwrap();
+    let mut forged = blob(b"other", RetentionClass::RawOutput, 10);
+    forged.sha256 = raw.sha256;
+    let refused = commit(&f, Write::PutBlob(forged)).await;
+    assert!(
+        matches!(refused, Err(StoreError::Integrity(_))),
+        "{refused:?}"
+    );
+
+    let custody = blob(b"manifest", RetentionClass::Custody, 10);
+    commit(&f, Write::PutBlob(custody)).await.unwrap();
+    let due = f
+        .store
+        .retention_due(&f.boundary, RetentionClass::RawOutput, at_seconds(11))
+        .await
+        .unwrap();
+    assert_eq!(due, [raw.blake3]);
+    let not_yet = f
+        .store
+        .retention_due(&f.boundary, RetentionClass::RawOutput, at_seconds(10))
+        .await
+        .unwrap();
+    assert!(not_yet.is_empty());
+
+    let purge = Write::PurgeBlobContent {
+        blake3: raw.blake3,
+        at: at_seconds(20),
+    };
+    commit(&f, purge.clone()).await.unwrap();
+    commit(&f, purge).await.unwrap();
+    let stored = f
+        .store
+        .get_blob(&f.boundary, &raw.blake3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.content, None);
+    assert_eq!(stored.sha256, raw.sha256);
+    assert_eq!(stored.size, 19);
+    assert_eq!(stored.purged_at, Some(at_seconds(20)));
+    // Re-putting purged content does not resurrect it.
+    commit(&f, Write::PutBlob(raw.clone())).await.unwrap();
+    let still = f
+        .store
+        .get_blob(&f.boundary, &raw.blake3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.content, None);
+    let missing = commit(
+        &f,
+        Write::PurgeBlobContent {
+            blake3: Blake3Digest::from_bytes([9; 32]),
+            at: at_seconds(20),
+        },
+    )
+    .await;
+    assert!(matches!(missing, Err(StoreError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn credentials_revoke_and_findings_update_in_place() {
+    let f = fixture().await;
+    let key = sha256(b"public key");
+    commit(
+        &f,
+        Write::PutCredential(CredentialRecord {
+            key_sha256: key,
+            principal: f.actor.clone(),
+            kind: CredentialKind::BootstrapLocal,
+            created_at: at_seconds(1),
+            revoked_at: None,
+        }),
+    )
+    .await
+    .unwrap();
+    commit(
+        &f,
+        Write::RevokeCredential {
+            key_sha256: key,
+            at: at_seconds(5),
+        },
+    )
+    .await
+    .unwrap();
+    let credential = f
+        .store
+        .credential(&f.boundary, &key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.revoked_at, Some(at_seconds(5)));
+
+    let engagement = EngagementId::derive(&json!({"boundary": f.boundary, "slug": "e"})).unwrap();
+    commit(
+        &f,
+        Write::PutEngagement {
+            record: EngagementRecord {
+                id: engagement.clone(),
+                slug: "e".into(),
+                status: EngagementStatus::Active,
+                version: 0,
+                policy_jcs: "{}".into(),
+                policy_sha256: sha256(b"{}"),
+                created_at: at_seconds(1),
+                archived_at: None,
+            },
+            expected_version: None,
+        },
+    )
+    .await
+    .unwrap();
+    let run = |ordinal: u64| {
+        ScanRunId::derive(&json!({"engagement": engagement, "ordinal": ordinal})).unwrap()
+    };
+    let dedup = "dependency:CVE-2026-0001:pkg:npm/left-pad@1.0.0";
+    let finding =
+        FindingId::derive(&json!({"engagement": engagement, "dedup_key": dedup})).unwrap();
+    for ordinal in [1, 2] {
+        let mut work = UnitOfWork::new();
+        work.push(Write::PutScanRun(ScanRunRecord {
+            id: run(ordinal),
+            engagement: engagement.clone(),
+            ordinal,
+            target: "/src".into(),
+            status: ScanStatus::Completed,
+            admitted_at: at_seconds(10),
+            finished_at: Some(at_seconds(11)),
+            run_manifest_sha256: Some(sha256(b"manifest")),
+            coverage_status: Some(corro_store::CoverageStatus::Complete),
+        }))
+        .push(Write::UpsertFindings {
+            engagement: engagement.clone(),
+            scan_run: run(ordinal),
+            findings: vec![FindingUpsert {
+                id: finding.clone(),
+                dedup_key: dedup.into(),
+                kind: "dependency".into(),
+            }],
+        });
+        f.store
+            .commit(&f.boundary, work, audit(&f, "scan.completed"))
+            .await
+            .unwrap();
+    }
+    let stored = f
+        .store
+        .finding(&f.boundary, &finding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.first_seen_run, run(1));
+    assert_eq!(stored.last_seen_run, run(2));
+    assert_eq!(stored.version, 2);
+    assert_eq!(
+        f.store
+            .findings(&f.boundary, &engagement)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let ranking = RankingRecord {
+        scan_run: run(2),
+        policy_id: "corro.risk-order".into(),
+        policy_version: 1,
+        policy_sha256: corro_model::risk_order::policy_sha256(),
+        ordering_coverage_jcs: "{\"reasons\":[],\"status\":\"complete\"}".into(),
+        items: vec![RankingItem {
+            finding: finding.clone(),
+            position: 1,
+            tier: 4,
+            explanation_jcs: "{}".into(),
+        }],
+    };
+    commit(&f, Write::PutRanking(ranking.clone()))
+        .await
+        .unwrap();
+    let stored = f
+        .store
+        .ranking(&f.boundary, &run(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, ranking);
+    assert!(
+        f.store
+            .ranking(&f.boundary, &run(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_audit_is_appended_on_its_own() {
+    let f = fixture().await;
+    let refusal = AuditDraft::new(
+        f.actor.clone(),
+        "gate.admit",
+        "eng-x",
+        AuditOutcome::Refused,
+        at_seconds(7),
+    )
+    .with_reason("scope-denied")
+    .with_details(json!({"target": "repository:/etc"}));
+    let receipt = f.store.append_audit(&f.boundary, refusal).await.unwrap();
+    assert_eq!(receipt.audit_seq, 2);
+    let links = f.store.audit_links(&f.boundary, 2, 1).await.unwrap();
+    assert_eq!(links[0].reason.as_deref(), Some("scope-denied"));
+    assert_eq!(links[0].details["target"], "repository:/etc");
+    assert_eq!(
+        links[0].at,
+        UtcTimestamp::from_unix_micros(7_000_000).unwrap()
+    );
+}

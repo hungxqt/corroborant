@@ -44,6 +44,111 @@ impl fmt::Debug for Digest32 {
     }
 }
 
+/// Error for digest text that is not `<algorithm>:<64 lowercase hex>`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("malformed digest {0:?}")]
+pub struct DigestParseError(pub String);
+
+fn parse_prefixed_hex(prefix: &str, text: &str) -> Result<[u8; 32], DigestParseError> {
+    let fail = || DigestParseError(text.to_owned());
+    let hex = text
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .ok_or_else(fail)?;
+    from_hex_32(hex).ok_or_else(fail)
+}
+
+/// Decodes 64 lowercase hexadecimal characters.
+pub fn from_hex_32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0_u8; 32];
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (index, pair) in pairs.iter().enumerate() {
+        out[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(out)
+}
+
+impl Digest32 {
+    /// Parses the display form `sha256:<64 lowercase hex>`.
+    pub fn parse(text: &str) -> Result<Self, DigestParseError> {
+        parse_prefixed_hex("sha256", text).map(Self)
+    }
+}
+
+impl serde::Serialize for Digest32 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Digest32 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A 32-byte BLAKE3 digest: the internal content-addressing key of the blob
+/// store. This crate only carries it; backends and the kernel compute it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Blake3Digest([u8; 32]);
+
+impl Blake3Digest {
+    /// Wraps raw digest bytes.
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The raw digest bytes.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Lowercase hexadecimal form (64 characters).
+    pub fn to_hex(&self) -> String {
+        to_hex(&self.0)
+    }
+
+    /// Parses the display form `blake3:<64 lowercase hex>`.
+    pub fn parse(text: &str) -> Result<Self, DigestParseError> {
+        parse_prefixed_hex("blake3", text).map(Self)
+    }
+}
+
+impl fmt::Display for Blake3Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "blake3:{}", self.to_hex())
+    }
+}
+
+impl fmt::Debug for Blake3Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Blake3Digest({self})")
+    }
+}
+
+impl serde::Serialize for Blake3Digest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Blake3Digest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Lowercase hexadecimal encoding.
 pub fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -127,6 +232,8 @@ pub mod domains {
     pub const EVIDENCE_CHECKPOINT: HashDomain = HashDomain::trusted("corro.evidence.checkpoint.v1");
     /// Audit chain links.
     pub const AUDIT_LINK: HashDomain = HashDomain::trusted("corro.audit.link.v1");
+    /// Genesis predecessor of a boundary's audit chain.
+    pub const AUDIT_GENESIS: HashDomain = HashDomain::trusted("corro.audit.genesis.v1");
     /// SBOM serial numbers.
     pub const SBOM_SERIAL: HashDomain = HashDomain::trusted("corro.sbom.serial.v1");
     /// Signed plugin manifests.
@@ -148,6 +255,7 @@ pub mod domains {
         EVIDENCE_LINK,
         EVIDENCE_CHECKPOINT,
         AUDIT_LINK,
+        AUDIT_GENESIS,
         SBOM_SERIAL,
         PLUGIN_MANIFEST,
         RETENTION_POLICY,

@@ -9,6 +9,8 @@
 
 [budget]
 product_binaries = 4
+# Migration files per store backend (R-19, plan §3.3).
+migrations_per_backend = 12
 
 [crate.corro-model]
 licence = "Apache-2.0"

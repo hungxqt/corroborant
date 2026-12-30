@@ -13,6 +13,7 @@ hash.corro.evidence.genesis.v1 5ad5f37f44661fa3351b8d05713b91ee7e4191d74bd51b921
 hash.corro.evidence.link.v1 7c988cdfbdfcb51ccca716e347fa67891dac341fddbc0ad0e14aff64cedd2ee8
 hash.corro.evidence.checkpoint.v1 5e9076e16411d7208e1e726cbf7985aafcd0a5f40300fee3270040146d4f5700
 hash.corro.audit.link.v1 f96d47f3fa82771c07f104ea5420fc6f3dc97659276619fb5ff57f104d464ca1
+hash.corro.audit.genesis.v1 2f08d4040c3d42c9a5ef2a0d3c98f9169dd1e1d87b9dc8b58a24f26104b992cb
 hash.corro.sbom.serial.v1 5480f1da3c0351180e3d66b295479ab298ee840fc323d249decb382bfabca97d
 hash.corro.plugin-manifest.v1 abba194cb5be1b02f0ec30455dae30e18c6a74496360966eb46439fe1cb29cf8
 hash.corro.retention-policy.v1 23fc8ffd953d6c582dbed9701484ead0c9b559cb704524c0d14409a97d4511db
@@ -23,6 +24,10 @@ id.scan-run run-cc2b3b76783f0f6896288bfbd8c75630
 id.job job-724f00abcdb82bbacf6653cb0780adab
 id.sync-run syn-2d0db6531fd459aee2253d6cb4c5cd59
 id.finding fnd-19750fdbba6e0da79a2b46d2d70136c6
+chain.audit-genesis sha256:680a24adec9e70e6a93fbe85b3aab63ad365acf19fbc4f37c08487f2991ec479
+chain.audit-link sha256:47c98cff7fd3bc146de7c80bfe43392705a1947e6f5eed9e452f9424d356feba
+chain.evidence-genesis sha256:b5648bf942ba995269eb168eda7eae01b58dead01a4c78e7f93cd0935f4d8c7e
+chain.evidence-link sha256:19c511e232eb6d0eca4dbef86866ff26f13b06e7d18cd134be9934733e970054
 time.lenient 2027-01-04T16:30:00.1234567+07:00 2027-01-04T09:30:00.123456Z
 time.lenient 2027-01-04t09:30:00z 2027-01-04T09:30:00.000000Z
 time.lenient 2024-02-29T23:59:59-00:30 2024-03-01T00:29:59.000000Z
