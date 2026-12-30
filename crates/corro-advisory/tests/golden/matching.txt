@@ -1,23 +1,23 @@
 pkg:cargo/acme-parser@1.1.0:
-  affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] key=dependency:CVE-2026-1001:pkg:cargo/acme-parser@1.1.0
+  affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] key=dependency:CVE-2026-1001:pkg:cargo/acme-parser@1.1.0 cvss=9.8 v3.1 from GHSA-aaaa-0001-0001@2026-03-02T00:00:00Z
 pkg:cargo/acme-parser@1.1.9:
-  affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] key=dependency:CVE-2026-1001:pkg:cargo/acme-parser@1.1.9
+  affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] key=dependency:CVE-2026-1001:pkg:cargo/acme-parser@1.1.9 cvss=9.8 v3.1 from GHSA-aaaa-0001-0001@2026-03-02T00:00:00Z
 pkg:cargo/acme-parser@1.2.0: none
 pkg:npm/left-widget@1.8.0:
-  affected GHSA-bbbb-0002-0002 withheld=[] records=[GHSA-bbbb-0002-0002] key=dependency:GHSA-bbbb-0002-0002:pkg:npm/left-widget@1.8.0
+  affected GHSA-bbbb-0002-0002 withheld=[] records=[GHSA-bbbb-0002-0002] key=dependency:GHSA-bbbb-0002-0002:pkg:npm/left-widget@1.8.0 cvss=9.3 v4.0 from GHSA-bbbb-0002-0002@2026-01-10T00:00:00Z
 pkg:npm/left-widget@2.0.0: none
 pkg:npm/odd-pkg@1.0.0:
-  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:npm/odd-pkg@1.0.0 reasons=[unknown-range-type]
+  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:npm/odd-pkg@1.0.0 reasons=[unknown-range-type] cvss=none
 pkg:golang/example.com/mod@v1.4.1:
-  affected CVE-2026-1003 withheld=[GHSA-cccc-0003-0003,GO-2026-0003] records=[GO-2026-0003] key=dependency:CVE-2026-1003:pkg:golang/example.com/mod@v1.4.1
+  affected CVE-2026-1003 withheld=[GHSA-cccc-0003-0003,GO-2026-0003] records=[GO-2026-0003] key=dependency:CVE-2026-1003:pkg:golang/example.com/mod@v1.4.1 cvss=none
 pkg:golang/example.com/mod@v1.5.0:
-  undecided CVE-2026-1003 withheld=[GHSA-cccc-0003-0003,GO-2026-0003] records=[GO-2026-0003] key=dependency:CVE-2026-1003:pkg:golang/example.com/mod@v1.5.0 reasons=[git-range]
+  undecided CVE-2026-1003 withheld=[GHSA-cccc-0003-0003,GO-2026-0003] records=[GO-2026-0003] key=dependency:CVE-2026-1003:pkg:golang/example.com/mod@v1.5.0 reasons=[git-range] cvss=none
 pkg:pypi/data-tool@1.0.0:
-  affected CVE-2026-1004 withheld=[PYSEC-2026-4] records=[PYSEC-2026-4] key=dependency:CVE-2026-1004:pkg:pypi/data-tool@1.0.0
-  affected OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:pypi/data-tool@1.0.0
+  affected CVE-2026-1004 withheld=[PYSEC-2026-4] records=[PYSEC-2026-4] key=dependency:CVE-2026-1004:pkg:pypi/data-tool@1.0.0 cvss=none
+  affected OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:pypi/data-tool@1.0.0 cvss=none
 pkg:pypi/data-tool@2.9:
-  affected CVE-2026-1004 withheld=[PYSEC-2026-4] records=[PYSEC-2026-4] key=dependency:CVE-2026-1004:pkg:pypi/data-tool@2.9
-  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:pypi/data-tool@2.9 reasons=[git-range]
+  affected CVE-2026-1004 withheld=[PYSEC-2026-4] records=[PYSEC-2026-4] key=dependency:CVE-2026-1004:pkg:pypi/data-tool@2.9 cvss=none
+  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:pypi/data-tool@2.9 reasons=[git-range] cvss=none
 pkg:pypi/data-tool@3.0:
-  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:pypi/data-tool@3.0 reasons=[git-range]
+  undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:pypi/data-tool@3.0 reasons=[git-range] cvss=none
 pkg:pypi/unrelated@1.0: none

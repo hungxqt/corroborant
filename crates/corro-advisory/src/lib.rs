@@ -10,6 +10,7 @@ pub mod input;
 pub mod kev;
 pub mod matching;
 pub mod osv;
+pub mod score;
 pub mod version;
 
 use corro_model::Ecosystem;

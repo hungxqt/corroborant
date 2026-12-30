@@ -21,6 +21,7 @@ corro-testkit = { path = "crates/corro-testkit" }
 # External crates used by the scaffold. Later milestones add the rest of §5.2 here.
 clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"
+cvss = "3.0.0"
 flate2 = "1.2.0"
 pep440_rs = "0.7.3"
 proptest = "1.12.0"

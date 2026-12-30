@@ -7,6 +7,7 @@
   "affected": [
     {
       "package": {"ecosystem": "npm", "name": "left-widget"},
+      "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}],
       "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}]
     }
   ]

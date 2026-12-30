@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 corro-model.workspace = true
 csv.workspace = true
+cvss.workspace = true
 flate2.workspace = true
 pep440_rs.workspace = true
 semver.workspace = true

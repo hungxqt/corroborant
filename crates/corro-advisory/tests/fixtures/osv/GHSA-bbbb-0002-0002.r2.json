@@ -4,6 +4,7 @@
   "modified": "2026-06-10T00:00:00Z",
   "aliases": [],
   "summary": "Prototype pollution in left-widget (range narrowed)",
+  "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N"}],
   "affected": [
     {
       "package": {"ecosystem": "npm", "name": "left-widget"},

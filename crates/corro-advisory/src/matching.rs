@@ -8,6 +8,7 @@
 //!   `range-unevaluable`, and an ecosystem whose catalogue was never imported gives gap
 //!   `advisory-coverage-missing` (INV-15). Neither is ever reported as clean.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use corro_model::{Ecosystem, Purl};
@@ -16,6 +17,7 @@ use crate::affected::{UndecidedReason, Verdict, assess};
 use crate::alias::{AliasGraph, AliasGroup, compare_ids};
 use crate::osv::{OsvRecord, Package};
 use crate::osv_ecosystem;
+use crate::score::{self, CvssRating};
 
 /// The status of a reported match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -43,6 +45,40 @@ pub struct AdvisoryMatch {
     status: MatchStatus,
     reasons: BTreeSet<UndecidedReason>,
     records: Vec<String>,
+    cvss: Option<SourcedRating>,
+}
+
+/// A CVSS rating with the record revision it came from (for the rank explanation).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourcedRating {
+    /// The rating.
+    pub rating: CvssRating,
+    /// Identifier of the record that carries the vector.
+    pub record_id: String,
+    /// `modified` of that record revision.
+    pub modified: String,
+}
+
+impl SourcedRating {
+    /// Orders sourced ratings so the preferred one is the greatest: rating preference, then
+    /// the earlier record in winner order, then the earlier revision.
+    fn preference(&self, other: &Self) -> Ordering {
+        self.rating
+            .preference(&other.rating)
+            .then_with(|| compare_ids(&other.record_id, &self.record_id))
+            .then_with(|| other.modified.as_bytes().cmp(self.modified.as_bytes()))
+    }
+
+    fn best(left: Option<Self>, right: Option<Self>) -> Option<Self> {
+        match (left, right) {
+            (Some(left), Some(right)) => Some(if left.preference(&right) == Ordering::Less {
+                right
+            } else {
+                left
+            }),
+            (left, right) => left.or(right),
+        }
+    }
 }
 
 impl AdvisoryMatch {
@@ -69,6 +105,12 @@ impl AdvisoryMatch {
     /// Identifiers of the catalogue records in the group, in winner order.
     pub fn records(&self) -> &[String] {
         &self.records
+    }
+
+    /// The highest CVSS rating across every revision of the group's records (record-level and
+    /// package-level vectors); `None` when no vector can be scored.
+    pub const fn cvss(&self) -> Option<&SourcedRating> {
+        self.cvss.as_ref()
     }
 
     /// The finding dedup key for this vulnerability on `component` (§2.7 step 7).
@@ -111,7 +153,7 @@ pub fn match_component<'a>(
     let package_name = component.package_name();
     let version = component.version().unwrap_or_default();
     let mut graph = AliasGraph::new();
-    let mut verdicts: BTreeMap<&str, Verdict> = BTreeMap::new();
+    let mut verdicts: BTreeMap<&str, (Verdict, Option<SourcedRating>)> = BTreeMap::new();
     for record in revisions {
         let entries: Vec<_> = record
             .affected
@@ -122,15 +164,27 @@ pub fn match_component<'a>(
             continue;
         }
         graph.add(&record.id, &record.aliases);
+        let rating = score::highest(
+            record
+                .severity
+                .iter()
+                .chain(entries.iter().flat_map(|entry| &entry.severity)),
+        )
+        .map(|rating| SourcedRating {
+            rating,
+            record_id: record.id.clone(),
+            modified: record.modified.clone(),
+        });
         let verdict = Verdict::union_all(
             entries
                 .into_iter()
                 .map(|entry| assess(ecosystem, version, entry)),
         );
-        let slot = verdicts
+        let (slot_verdict, slot_rating) = verdicts
             .entry(record.id.as_str())
-            .or_insert(Verdict::NotAffected);
-        *slot = std::mem::replace(slot, Verdict::NotAffected).union(verdict);
+            .or_insert((Verdict::NotAffected, None));
+        *slot_verdict = std::mem::replace(slot_verdict, Verdict::NotAffected).union(verdict);
+        *slot_rating = SourcedRating::best(slot_rating.take(), rating);
     }
     graph
         .groups()
@@ -142,11 +196,14 @@ pub fn match_component<'a>(
                 .map(|id| (*id).to_owned())
                 .collect();
             records.sort_by(|a, b| compare_ids(a, b));
-            let verdict = Verdict::union_all(
-                records
-                    .iter()
-                    .filter_map(|id| verdicts.get(id.as_str()).cloned()),
-            );
+            let members: Vec<_> = records
+                .iter()
+                .filter_map(|id| verdicts.get(id.as_str()))
+                .collect();
+            let verdict = Verdict::union_all(members.iter().map(|(verdict, _)| verdict.clone()));
+            let cvss = members.iter().fold(None, |best, (_, rating)| {
+                SourcedRating::best(best, rating.clone())
+            });
             let (status, reasons) = match verdict {
                 Verdict::NotAffected => return None,
                 Verdict::Affected => (MatchStatus::Affected, BTreeSet::new()),
@@ -157,6 +214,7 @@ pub fn match_component<'a>(
                 status,
                 reasons,
                 records,
+                cvss,
             })
         })
         .collect()

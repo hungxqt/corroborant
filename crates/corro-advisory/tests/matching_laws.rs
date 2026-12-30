@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use corro_advisory::affected::{UndecidedReason, Verdict};
-use corro_advisory::matching::{AdvisoryMatch, MatchStatus, match_component};
-use corro_advisory::osv::{Affected, Event, OsvRecord, Package, Range, RangeKind};
+use corro_advisory::matching::{AdvisoryMatch, MatchStatus, SourcedRating, match_component};
+use corro_advisory::osv::{Affected, Event, OsvRecord, Package, Range, RangeKind, Severity};
 use corro_model::{Ecosystem, Purl};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -22,6 +22,11 @@ fn verdict() -> impl Strategy<Value = Verdict> {
 
 const IDS: [&str; 6] = ["CVE-1", "GHSA-1", "RUSTSEC-1", "GO-1", "PYSEC-1", "X-1"];
 const VERSIONS: [&str; 5] = ["0.1.0", "1.0.0", "1.5.0", "2.0.0", "3.0.0"];
+const VECTORS: [&str; 3] = [
+    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
+];
 
 fn range() -> impl Strategy<Value = Range> {
     prop_oneof![
@@ -51,14 +56,21 @@ fn record() -> impl Strategy<Value = OsvRecord> {
         vec(range(), 0..3),
         subsequence(VERSIONS.to_vec(), 0..=2),
         select(vec!["acme", "other"]),
+        subsequence(VECTORS.to_vec(), 0..=2),
     )
         .prop_map(
-            |(id, aliases, modified, ranges, versions, name)| OsvRecord {
+            |(id, aliases, modified, ranges, versions, name, vectors)| OsvRecord {
                 id: id.into(),
                 modified: modified.into(),
                 withdrawn: None,
                 aliases: aliases.into_iter().map(str::to_owned).collect(),
-                severity: Vec::new(),
+                severity: vectors
+                    .into_iter()
+                    .map(|score| Severity {
+                        kind: "CVSS_V3".into(),
+                        score: score.into(),
+                    })
+                    .collect(),
                 affected: vec![Affected {
                     package: Some(Package {
                         ecosystem: "crates.io".into(),
@@ -78,7 +90,15 @@ fn acme(version: &str) -> Purl {
 }
 
 /// Matching output reduced to comparable values.
-fn summary(matches: &[AdvisoryMatch]) -> Vec<(String, Vec<String>, MatchStatus, Vec<String>)> {
+type Summary = (
+    String,
+    Vec<String>,
+    MatchStatus,
+    Vec<String>,
+    Option<SourcedRating>,
+);
+
+fn summary(matches: &[AdvisoryMatch]) -> Vec<Summary> {
     matches
         .iter()
         .map(|m| {
@@ -87,6 +107,7 @@ fn summary(matches: &[AdvisoryMatch]) -> Vec<(String, Vec<String>, MatchStatus, 
                 m.withheld_aliases().to_vec(),
                 m.status(),
                 m.records().to_vec(),
+                m.cvss().cloned(),
             )
         })
         .collect()

@@ -65,6 +65,16 @@ fn render(component: &Purl, matches: &[AdvisoryMatch]) -> String {
             let reasons: Vec<&str> = m.undecided_reasons().iter().map(|r| r.code()).collect();
             out.push_str(&format!(" reasons=[{}]", reasons.join(",")));
         }
+        match m.cvss() {
+            Some(cvss) => out.push_str(&format!(
+                " cvss={} v{} from {}@{}",
+                cvss.rating.score,
+                cvss.rating.version.as_str(),
+                cvss.record_id,
+                cvss.modified
+            )),
+            None => out.push_str(" cvss=none"),
+        }
     }
     out
 }
