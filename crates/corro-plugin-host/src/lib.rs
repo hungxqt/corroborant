@@ -1,6 +1,11 @@
 //! Plugin host: loads signed analyzer components and runs them in the
 //! WebAssembly sandbox. M5 adds Wasmtime; the scaffold holds the limits and
 //! the probe contract the gate depends on (INV-12, INV-13).
+//!
+//! [`registry`] verifies signed plugin bundles against the keys in [`trust`].
+
+pub mod registry;
+pub mod trust;
 
 use corro_kernel::gate::SandboxProbe;
 use corro_kernel::refusal::RefusalReason;

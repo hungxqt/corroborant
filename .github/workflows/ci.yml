@@ -82,6 +82,15 @@ jobs:
       - run: cargo install --locked cargo-audit --version 0.23.0
       - run: cargo audit --deny warnings
 
+  plugins:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
+      - run: cargo install --locked wasm-tools --version 1.264.0
+      - run: cargo xtask build-plugins --dev-key
+      - run: cargo test -p corro-plugin-host --locked --test dev_bundle -- --ignored
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04

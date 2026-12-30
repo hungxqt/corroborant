@@ -238,6 +238,8 @@ pub mod domains {
     pub const SBOM_SERIAL: HashDomain = HashDomain::trusted("corro.sbom.serial.v1");
     /// Signed plugin manifests.
     pub const PLUGIN_MANIFEST: HashDomain = HashDomain::trusted("corro.plugin-manifest.v1");
+    /// Entries of the trusted plugin-signing key list and their rotation signatures.
+    pub const TRUSTED_KEYS: HashDomain = HashDomain::trusted("corro.trusted-keys.v1");
     /// Signed retention policies.
     pub const RETENTION_POLICY: HashDomain = HashDomain::trusted("corro.retention-policy.v1");
 
@@ -258,6 +260,7 @@ pub mod domains {
         AUDIT_GENESIS,
         SBOM_SERIAL,
         PLUGIN_MANIFEST,
+        TRUSTED_KEYS,
         RETENTION_POLICY,
     ];
 }
