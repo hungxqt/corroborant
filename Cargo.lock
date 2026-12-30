@@ -477,6 +477,9 @@ name = "corro-advisory"
 version = "0.0.0"
 dependencies = [
  "corro-model",
+ "corro-store",
+ "corro-store-sqlite",
+ "corro-testkit",
  "csv",
  "cvss",
  "flate2",
@@ -485,8 +488,10 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
+ "tokio",
  "zip",
 ]
 
