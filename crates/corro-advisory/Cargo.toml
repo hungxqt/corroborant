@@ -15,18 +15,21 @@ csv.workspace = true
 cvss.workspace = true
 flate2.workspace = true
 pep440_rs.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+url.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
 corro-store-sqlite.workspace = true
 corro-testkit.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

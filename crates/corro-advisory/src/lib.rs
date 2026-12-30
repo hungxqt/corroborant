@@ -14,6 +14,7 @@ pub mod matching;
 pub mod osv;
 pub mod ranking;
 pub mod score;
+pub mod sync;
 pub mod version;
 
 use corro_model::Ecosystem;
