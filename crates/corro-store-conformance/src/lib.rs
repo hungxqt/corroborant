@@ -25,8 +25,10 @@ pub const CASES: &[&str] = &[
     "audit-is-last",
     "failed-write-rolls-back-audit",
     "audit-failure-rolls-back-writes",
+    "non-canonical-jcs-rejected",
     "optimistic-conflict",
     "evidence-single-successor",
+    "evidence-fork-rejected",
     "seal-idempotent",
     "job-claim-lease-fencing",
     "stale-fencing-token-rejected",
@@ -46,8 +48,10 @@ pub async fn run_case<S: Store + WorkQueue>(store: &S, case: &str) -> CaseResult
         "audit-is-last" => audit_is_last(store).await,
         "failed-write-rolls-back-audit" => failed_write_rolls_back_audit(store).await,
         "audit-failure-rolls-back-writes" => audit_failure_rolls_back_writes(store).await,
+        "non-canonical-jcs-rejected" => non_canonical_jcs_rejected(store).await,
         "optimistic-conflict" => optimistic_conflict(store).await,
         "evidence-single-successor" => evidence_single_successor(store).await,
+        "evidence-fork-rejected" => evidence_fork_rejected(store).await,
         "seal-idempotent" => seal_idempotent(store).await,
         "job-claim-lease-fencing" => job_claim_lease_fencing(store).await,
         "stale-fencing-token-rejected" => stale_fencing_token_rejected(store).await,
@@ -316,6 +320,69 @@ async fn audit_failure_rolls_back_writes<S: Store>(store: &S) -> CaseResult {
     Ok(())
 }
 
+async fn non_canonical_jcs_rejected<S: Store>(store: &S) -> CaseResult {
+    let b = setup(store, "non-canonical-jcs").await?;
+    let spaced = engagement(&b, "spaced")?;
+    let spaced = EngagementRecord {
+        policy_jcs: "{\"a\": 1}".to_owned(),
+        policy_sha256: sha256(b"{\"a\": 1}"),
+        ..spaced
+    };
+    let unsorted = EngagementRecord {
+        policy_jcs: "{\"b\":1,\"a\":2}".to_owned(),
+        policy_sha256: sha256(b"{\"b\":1,\"a\":2}"),
+        ..engagement(&b, "unsorted")?
+    };
+    let wrong_hash = EngagementRecord {
+        policy_jcs: "{\"a\":1}".to_owned(),
+        policy_sha256: sha256(b"{}"),
+        ..engagement(&b, "wrong-hash")?
+    };
+    for record in [spaced, unsorted, wrong_hash] {
+        let slug = record.slug.clone();
+        let id = record.id.clone();
+        let result = store
+            .commit(
+                &b,
+                UnitOfWork::new().with(Write::PutEngagement {
+                    record,
+                    expected_version: None,
+                }),
+                audit(&b, "engagement.create", 1)?,
+            )
+            .await;
+        ensure!(
+            matches!(result, Err(StoreError::Integrity(_))),
+            "engagement {slug} gave {result:?}"
+        );
+        let stored = store.get_engagement(&b, &id).await.map_err(show)?;
+        ensure!(stored.is_none(), "engagement {slug} was stored");
+    }
+    let mut job = job_spec(&b, "run-1", at(10))?;
+    job.payload_jcs = "{\"x\":1.5}".to_owned();
+    let result = store
+        .commit(
+            &b,
+            UnitOfWork::new().with(Write::EnqueueJob(job.clone())),
+            audit(&b, "job.enqueue", 2)?,
+        )
+        .await;
+    ensure!(
+        matches!(result, Err(StoreError::Integrity(_))),
+        "a non-canonical job payload gave {result:?}"
+    );
+    ensure!(
+        store.job(&b, &job.id).await.map_err(show)?.is_none(),
+        "the job was stored"
+    );
+    let head = store.audit_head(&b).await.map_err(show)?;
+    ensure!(
+        head.map(|h| h.seq) == Some(1),
+        "rejected commits wrote audit: {head:?}"
+    );
+    Ok(())
+}
+
 async fn optimistic_conflict<S: Store>(store: &S) -> CaseResult {
     let b = setup(store, "optimistic").await?;
     let id = create_engagement(store, &b, "alpha").await?;
@@ -434,6 +501,106 @@ async fn evidence_single_successor<S: Store>(store: &S) -> CaseResult {
         ensure!(link.prev == previous, "fork at seq {}", link.seq);
         previous = link.link_hash;
     }
+    Ok(())
+}
+
+/// Links that would fork the chain or start it again are refused, and the
+/// head does not move (INV-46): a backend that only enforced a unique
+/// sequence number would accept every one of them.
+async fn evidence_fork_rejected<S: Store>(store: &S) -> CaseResult {
+    let b = setup(store, "fork-rejected").await?;
+    let e = create_engagement(store, &b, "alpha").await?;
+    store
+        .commit(
+            &b,
+            UnitOfWork::new().with(evidence_write(&b, &e, None, "first")?),
+            audit(&b, "evidence.seal", 6)?,
+        )
+        .await
+        .map_err(show)?;
+    let head = store
+        .evidence_head(&b, &e)
+        .await
+        .map_err(show)?
+        .ok_or("no head after the first seal")?;
+    let genesis = corro_model::chain::evidence_genesis(&b, &e).map_err(show)?;
+    let honest =
+        |key: &str| EvidenceLink::build(&b, &e, Some(&head), evidence_draft(key)).map_err(show);
+    let rehash = |mut link: EvidenceLink| -> Result<EvidenceLink, String> {
+        link.link_hash = link.compute_hash().map_err(show)?;
+        Ok(link)
+    };
+    let mut from_genesis = honest("from-genesis")?;
+    from_genesis.prev = genesis;
+    let mut zero_prev = honest("zero-prev")?;
+    zero_prev.prev = corro_model::Digest32::from_bytes([0; 32]);
+    let mut skipped = honest("skipped")?;
+    skipped.seq = head.seq + 2;
+    let mut tampered = honest("tampered")?;
+    tampered.link_hash = sha256(b"not the link");
+    let foreign = EvidenceLink::build(
+        &boundary("someone-else")?,
+        &e,
+        Some(&head),
+        evidence_draft("foreign"),
+    )
+    .map_err(show)?;
+    type Check = fn(&Result<corro_store::CommitReceipt, StoreError>) -> bool;
+    let conflict: Check = |r| matches!(r, Err(StoreError::Conflict { .. }));
+    let integrity: Check = |r| matches!(r, Err(StoreError::Integrity(_)));
+    let rejected: Check = |r| matches!(r, Err(StoreError::Rejected(_)));
+    let attempts: Vec<(&str, Option<ChainHead>, EvidenceLink, Check)> = vec![
+        (
+            "stale empty head",
+            None,
+            rehash(from_genesis.clone())?,
+            conflict,
+        ),
+        (
+            "genesis predecessor",
+            Some(head),
+            rehash(from_genesis)?,
+            integrity,
+        ),
+        (
+            "zero predecessor",
+            Some(head),
+            rehash(zero_prev)?,
+            integrity,
+        ),
+        ("skipped sequence", Some(head), rehash(skipped)?, integrity),
+        ("tampered link hash", Some(head), tampered, integrity),
+        ("foreign boundary", Some(head), foreign, rejected),
+    ];
+    for (name, expected_head, link, check) in attempts {
+        let result = store
+            .commit(
+                &b,
+                UnitOfWork::new().with(Write::AppendEvidence {
+                    expected_head,
+                    link,
+                }),
+                audit(&b, "evidence.seal", 7)?,
+            )
+            .await;
+        ensure!(check(&result), "{name} gave {result:?}");
+        let now = store.evidence_head(&b, &e).await.map_err(show)?;
+        ensure!(now == Some(head), "{name} moved the head to {now:?}");
+    }
+    let audit_head = store.audit_head(&b).await.map_err(show)?;
+    ensure!(
+        audit_head.map(|h| h.seq) == Some(3),
+        "refused appends wrote audit: {audit_head:?}"
+    );
+    // The honest successor is still accepted.
+    store
+        .commit(
+            &b,
+            UnitOfWork::new().with(evidence_write(&b, &e, Some(head), "second")?),
+            audit(&b, "evidence.seal", 8)?,
+        )
+        .await
+        .map_err(show)?;
     Ok(())
 }
 

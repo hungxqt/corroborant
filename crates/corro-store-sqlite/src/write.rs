@@ -20,6 +20,14 @@ fn canonical_text(value: &serde_json::Value) -> StoreResult<String> {
     String::from_utf8(bytes).map_err(|e| StoreError::Integrity(e.to_string()))
 }
 
+/// Checks that caller text bound for a `*_jcs` column is canonical JSON
+/// (plan §2.4, INV-99): the store keeps only canonical forms.
+pub(crate) fn require_jcs(field: &str, text: &str) -> StoreResult<()> {
+    corro_model::value_from_slice_strict(text.as_bytes())
+        .map(|_| ())
+        .map_err(|e| StoreError::Integrity(format!("{field} is not canonical JSON: {e}")))
+}
+
 pub(crate) async fn insert_audit(conn: &mut SqliteConnection, link: &AuditLink) -> StoreResult<()> {
     sqlx::query(
         "INSERT INTO audit_link (boundary_id, seq, prev, at, actor, action, subject, outcome, \
@@ -171,6 +179,13 @@ pub(crate) async fn apply(
             record,
             expected_version,
         } => {
+            require_jcs("engagement policy", &record.policy_jcs)?;
+            if sha256(record.policy_jcs.as_bytes()) != record.policy_sha256 {
+                return Err(StoreError::Integrity(format!(
+                    "engagement {} policy does not match its hash",
+                    record.id
+                )));
+            }
             let current = read::get_engagement_in(&mut *conn, boundary, &record.id).await?;
             let entity = format!("engagement {}", record.id);
             match (expected_version, current) {
@@ -313,6 +328,7 @@ pub(crate) async fn apply(
             .map_err(db_error)?;
         }
         Write::PutProducerManifest { scan_run, manifest } => {
+            require_jcs("producer manifest", &manifest.manifest_jcs)?;
             if sha256(manifest.manifest_jcs.as_bytes()) != manifest.sha256 {
                 return Err(StoreError::Integrity(format!(
                     "producer manifest {} does not match its hash",
@@ -443,6 +459,10 @@ pub(crate) async fn apply(
             }
         }
         Write::PutRanking(ranking) => {
+            require_jcs("ordering coverage", &ranking.ordering_coverage_jcs)?;
+            for item in &ranking.items {
+                require_jcs("rank explanation", &item.explanation_jcs)?;
+            }
             sqlx::query(
                 "INSERT INTO ranking_run (boundary_id, scan_run_id, policy_id, policy_version, \
                  policy_sha256, ordering_coverage_jcs) VALUES (?, ?, ?, ?, ?, ?)",
@@ -563,6 +583,8 @@ pub(crate) async fn apply(
             .map_err(db_error)?;
         }
         Write::EnqueueJob(job) => {
+            require_jcs("job idempotency key", &job.idempotency_key)?;
+            require_jcs("job payload", &job.payload_jcs)?;
             sqlx::query(
                 "INSERT OR IGNORE INTO job (boundary_id, id, kind, idempotency_key, state, \
                  payload_jcs, fencing_token, attempts, not_before) \
@@ -579,6 +601,7 @@ pub(crate) async fn apply(
             .map_err(db_error)?;
         }
         Write::PutRetentionPolicy(policy) => {
+            require_jcs("retention policy", &policy.policy_jcs)?;
             sqlx::query(
                 "INSERT INTO retention_policy (boundary_id, id, policy_jcs, sha256, signature, \
                  approved_by, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -781,6 +804,11 @@ async fn put_revision(
         AdvisorySourceKind::Osv,
     )
     .await?;
+    require_jcs("advisory document", &revision.doc_jcs)?;
+    for affected in &revision.affected {
+        require_jcs("affected ranges", &affected.ranges_jcs)?;
+        require_jcs("affected versions", &affected.versions_jcs)?;
+    }
     if sha256(revision.doc_jcs.as_bytes()) != revision.doc_sha256 {
         return Err(StoreError::Integrity(format!(
             "advisory {} does not match its hash",

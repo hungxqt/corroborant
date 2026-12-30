@@ -52,7 +52,7 @@ impl WorkQueue for SqliteStore {
                     boundary: codec::boundary_id(row, "boundary_id")?,
                     id: codec::job_id(row, "id")?,
                     kind: codec::named(row, "kind", JobKind::parse)?,
-                    payload_jcs: codec::text(row, "payload_jcs")?,
+                    payload_jcs: codec::jcs_text(row, "payload_jcs")?,
                     fencing_token: codec::uint(row, "fencing_token")?,
                     attempts: codec::uint32(row, "attempts")?,
                     lease_expires_at: codec::timestamp(row, "lease_expires_at")?,
@@ -88,6 +88,9 @@ impl WorkQueue for SqliteStore {
             JobOutcome::Failed { result_jcs } => (JobState::Failed, Some(result_jcs), None),
             JobOutcome::Retry { not_before } => (JobState::Queued, None, Some(not_before)),
         };
+        if let Some(result) = &result {
+            crate::write::require_jcs("job result", result)?;
+        }
         sqlx::query(
             "UPDATE job SET state = ?, lease_owner = NULL, lease_expires_at = NULL, \
              result_jcs = COALESCE(?, result_jcs), not_before = COALESCE(?, not_before) \

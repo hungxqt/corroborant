@@ -118,10 +118,32 @@ pub(crate) fn named<T>(
     parse(&value).ok_or_else(|| integrity(column, format!("unknown value {value:?}")))
 }
 
-/// Decodes a canonical JSON array of strings.
+/// Decodes a canonical JSON array of strings; anything else is an integrity error.
 pub(crate) fn string_list(row: &SqliteRow, column: &str) -> StoreResult<Vec<String>> {
+    let value = jcs_value(row, column)?;
+    serde_json::from_value(value).map_err(|e| integrity(column, e))
+}
+
+/// Strictly decodes a canonical JSON column (plan §2.4, INV-99).
+pub(crate) fn jcs_value(row: &SqliteRow, column: &str) -> StoreResult<serde_json::Value> {
     let value = text(row, column)?;
-    serde_json::from_str(&value).map_err(|e| integrity(column, e))
+    corro_model::value_from_slice_strict(value.as_bytes()).map_err(|e| integrity(column, e))
+}
+
+/// Reads a canonical JSON column as text, checking that it is canonical.
+pub(crate) fn jcs_text(row: &SqliteRow, column: &str) -> StoreResult<String> {
+    let value = text(row, column)?;
+    corro_model::value_from_slice_strict(value.as_bytes()).map_err(|e| integrity(column, e))?;
+    Ok(value)
+}
+
+/// Reads an optional canonical JSON column as text, checking that it is canonical.
+pub(crate) fn opt_jcs_text(row: &SqliteRow, column: &str) -> StoreResult<Option<String>> {
+    let value = opt_text(row, column)?;
+    if let Some(text) = &value {
+        corro_model::value_from_slice_strict(text.as_bytes()).map_err(|e| integrity(column, e))?;
+    }
+    Ok(value)
 }
 
 /// Encodes a list of strings as canonical JSON.

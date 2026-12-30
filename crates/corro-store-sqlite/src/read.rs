@@ -74,8 +74,7 @@ pub(crate) async fn audit_head_in(
 }
 
 fn audit_row(row: &SqliteRow) -> StoreResult<AuditLink> {
-    let details_text = codec::text(row, "details_jcs")?;
-    let details = serde_json::from_str(&details_text).map_err(integrity)?;
+    let details = codec::jcs_value(row, "details_jcs")?;
     Ok(AuditLink {
         boundary: codec::boundary_id(row, "boundary_id")?,
         seq: codec::uint(row, "seq")?,
@@ -385,7 +384,7 @@ fn engagement_row(row: &SqliteRow) -> StoreResult<EngagementRecord> {
         slug: codec::text(row, "slug")?,
         status: codec::engagement_status(row, "status")?,
         version: codec::uint(row, "version")?,
-        policy_jcs: codec::text(row, "policy_jcs")?,
+        policy_jcs: codec::jcs_text(row, "policy_jcs")?,
         policy_sha256: codec::digest(row, "policy_sha256")?,
         created_at: codec::timestamp(row, "created_at")?,
         archived_at: codec::opt_timestamp(row, "archived_at")?,
@@ -507,7 +506,7 @@ pub(crate) async fn producer_manifests(
         .map(|row| {
             Ok(ProducerManifestRecord {
                 producer: codec::text(row, "producer")?,
-                manifest_jcs: codec::text(row, "manifest_jcs")?,
+                manifest_jcs: codec::jcs_text(row, "manifest_jcs")?,
                 sha256: codec::digest(row, "sha256")?,
             })
         })
@@ -706,7 +705,7 @@ pub(crate) async fn ranking(
                 finding: codec::finding_id(row, "finding_id")?,
                 position: codec::uint32(row, "position")?,
                 tier: u8::try_from(codec::uint(row, "tier")?).map_err(integrity)?,
-                explanation_jcs: codec::text(row, "explanation_jcs")?,
+                explanation_jcs: codec::jcs_text(row, "explanation_jcs")?,
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;
@@ -715,7 +714,7 @@ pub(crate) async fn ranking(
         policy_id: codec::text(&head, "policy_id")?,
         policy_version: codec::uint32(&head, "policy_version")?,
         policy_sha256: codec::digest(&head, "policy_sha256")?,
-        ordering_coverage_jcs: codec::text(&head, "ordering_coverage_jcs")?,
+        ordering_coverage_jcs: codec::jcs_text(&head, "ordering_coverage_jcs")?,
         items,
     }))
 }
@@ -763,8 +762,8 @@ fn affected_row(row: &SqliteRow) -> StoreResult<AdvisoryAffected> {
     Ok(AdvisoryAffected {
         ecosystem: codec::text(row, "ecosystem")?,
         package: codec::text(row, "package")?,
-        ranges_jcs: codec::text(row, "ranges_jcs")?,
-        versions_jcs: codec::text(row, "versions_jcs")?,
+        ranges_jcs: codec::jcs_text(row, "ranges_jcs")?,
+        versions_jcs: codec::jcs_text(row, "versions_jcs")?,
     })
 }
 
@@ -836,7 +835,7 @@ pub(crate) async fn advisory_revisions(
             modified: codec::timestamp(row, "modified")?,
             source_id: codec::text(row, "source_id")?,
             doc_sha256,
-            doc_jcs: codec::text(row, "doc_jcs")?,
+            doc_jcs: codec::jcs_text(row, "doc_jcs")?,
             sync_run: codec::sync_run_id(row, "sync_run_id")?,
             affected: affected_rows
                 .iter()
@@ -1002,15 +1001,15 @@ pub(crate) async fn job(
             Ok(JobRecord {
                 id: codec::job_id(row, "id")?,
                 kind: codec::named(row, "kind", JobKind::parse)?,
-                idempotency_key: codec::text(row, "idempotency_key")?,
+                idempotency_key: codec::jcs_text(row, "idempotency_key")?,
                 state: codec::named(row, "state", JobState::parse)?,
-                payload_jcs: codec::text(row, "payload_jcs")?,
+                payload_jcs: codec::jcs_text(row, "payload_jcs")?,
                 lease_owner: codec::opt_text(row, "lease_owner")?,
                 lease_expires_at: codec::opt_timestamp(row, "lease_expires_at")?,
                 fencing_token: codec::uint(row, "fencing_token")?,
                 attempts: codec::uint32(row, "attempts")?,
                 not_before: codec::timestamp(row, "not_before")?,
-                result_jcs: codec::opt_text(row, "result_jcs")?,
+                result_jcs: codec::opt_jcs_text(row, "result_jcs")?,
             })
         })
         .transpose()
@@ -1032,7 +1031,7 @@ pub(crate) async fn retention_policies(
         .map(|row| {
             Ok(RetentionPolicyRecord {
                 id: codec::text(row, "id")?,
-                policy_jcs: codec::text(row, "policy_jcs")?,
+                policy_jcs: codec::jcs_text(row, "policy_jcs")?,
                 sha256: codec::digest(row, "sha256")?,
                 signature: codec::bytes(row, "signature")?,
                 approved_by: codec::principal_id(row, "approved_by")?,

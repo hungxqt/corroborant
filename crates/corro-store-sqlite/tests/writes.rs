@@ -17,7 +17,7 @@ use corro_testkit::at_seconds;
 use serde_json::json;
 
 struct Fixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     store: SqliteStore,
     boundary: BoundaryId,
     actor: PrincipalId,
@@ -41,7 +41,7 @@ async fn fixture() -> Fixture {
     let boundary = BoundaryId::derive(&json!({"install_key": "writes"})).unwrap();
     let actor = PrincipalId::derive(&json!({"boundary": boundary, "kind": "human"})).unwrap();
     let fixture = Fixture {
-        _dir: dir,
+        dir,
         store,
         boundary: boundary.clone(),
         actor: actor.clone(),
@@ -516,5 +516,90 @@ async fn a_refusal_audit_is_appended_on_its_own() {
     assert_eq!(
         links[0].at,
         UtcTimestamp::from_unix_micros(7_000_000).unwrap()
+    );
+}
+
+/// Opens a second, raw connection to the fixture's database file.
+async fn raw_connection(fixture: &Fixture) -> sqlx::sqlite::SqliteConnection {
+    use sqlx::ConnectOptions;
+    sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(fixture.dir.path().join("store.sqlite"))
+        .connect()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stored_json_that_is_not_canonical_is_an_integrity_error() {
+    let f = fixture().await;
+    let draft = audit(&f, "test.details").with_details(json!({"a": 1}));
+    f.store.append_audit(&f.boundary, draft).await.unwrap();
+    let engagement = EngagementId::derive(&json!({"boundary": f.boundary, "slug": "e"})).unwrap();
+    let run = ScanRunId::derive(&json!({"engagement": engagement, "ordinal": 1})).unwrap();
+    let mut work = UnitOfWork::new();
+    work.push(Write::PutEngagement {
+        record: EngagementRecord {
+            id: engagement.clone(),
+            slug: "e".into(),
+            status: EngagementStatus::Active,
+            version: 0,
+            policy_jcs: "{}".into(),
+            policy_sha256: sha256(b"{}"),
+            created_at: at_seconds(1),
+            archived_at: None,
+        },
+        expected_version: None,
+    })
+    .push(Write::PutScanRun(ScanRunRecord {
+        id: run.clone(),
+        engagement: engagement.clone(),
+        ordinal: 1,
+        target: "/src".into(),
+        status: ScanStatus::Running,
+        admitted_at: at_seconds(10),
+        finished_at: None,
+        run_manifest_sha256: None,
+        coverage_status: None,
+    }))
+    .push(Write::PutComponents {
+        scan_run: run.clone(),
+        components: vec![corro_store::ComponentRecord {
+            purl: corro_model::Purl::parse("pkg:npm/left-pad@1.0.0").unwrap(),
+            checksum: None,
+            scope: None,
+            source_paths: vec!["package-lock.json".into()],
+        }],
+        edges: vec![],
+    });
+    f.store
+        .commit(&f.boundary, work, audit(&f, "scan.completed"))
+        .await
+        .unwrap();
+    assert!(f.store.audit_links(&f.boundary, 1, 10).await.is_ok());
+    assert!(f.store.components(&f.boundary, &run).await.is_ok());
+
+    // The same values, spelled with whitespace: valid JSON, not canonical.
+    let mut raw = raw_connection(&f).await;
+    for statement in [
+        "UPDATE audit_link SET details_jcs = '{\"a\": 1}' WHERE seq = 2",
+        "UPDATE component SET source_paths_jcs = '[ \"package-lock.json\"]'",
+        "UPDATE engagement SET policy_jcs = '{ }'",
+    ] {
+        sqlx::query(statement).execute(&mut raw).await.unwrap();
+    }
+    let audit_links = f.store.audit_links(&f.boundary, 1, 10).await;
+    assert!(
+        matches!(audit_links, Err(StoreError::Integrity(_))),
+        "{audit_links:?}"
+    );
+    let components = f.store.components(&f.boundary, &run).await;
+    assert!(
+        matches!(components, Err(StoreError::Integrity(_))),
+        "{components:?}"
+    );
+    let stored = f.store.get_engagement(&f.boundary, &engagement).await;
+    assert!(
+        matches!(stored, Err(StoreError::Integrity(_))),
+        "{stored:?}"
     );
 }
