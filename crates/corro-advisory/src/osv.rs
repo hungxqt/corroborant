@@ -200,6 +200,23 @@ impl OsvRecord {
         raw.validate()
     }
 
+    /// Validates an already parsed JSON value.
+    pub fn from_value(value: serde_json::Value) -> Result<Self, OsvError> {
+        let raw: RawRecord =
+            serde_json::from_value(value).map_err(|error| OsvError::Json(error.to_string()))?;
+        raw.validate()
+    }
+
+    /// Whether some `affected[]` entry names a package in OSV ecosystem `ecosystem`.
+    pub fn names_ecosystem(&self, ecosystem: &str) -> bool {
+        self.affected.iter().any(|entry| {
+            entry
+                .package
+                .as_ref()
+                .is_some_and(|package| package.ecosystem == ecosystem)
+        })
+    }
+
     /// The affected entries whose package is `name` in OSV ecosystem `ecosystem`.
     pub fn affected_for<'a>(
         &'a self,
