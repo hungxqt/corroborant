@@ -4,6 +4,10 @@
 pub mod affected;
 pub mod alias;
 pub mod catalogue;
+pub mod date;
+pub mod epss;
+pub mod input;
+pub mod kev;
 pub mod matching;
 pub mod osv;
 pub mod version;

@@ -20,15 +20,20 @@ corro-testkit = { path = "crates/corro-testkit" }
 
 # External crates used by the scaffold. Later milestones add the rest of §5.2 here.
 clap = { version = "4.6.10", features = ["derive"] }
+csv = "1.4.0"
+flate2 = "1.2.0"
 pep440_rs = "0.7.3"
 proptest = "1.12.0"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+tempfile = "3.27.0"
 thiserror = "2.0.27"
 toml = "1.2.3"
 url = "2.5.9"
+# Reading only: the deflate decoder through flate2 (rust backend), without the zopfli encoder.
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
