@@ -2,7 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use corro_store_sqlite::{MIGRATIONS, Migration, OpenError, SqliteSettings, SqliteStore};
+use corro_store_sqlite::{
+    ExitClass, MIGRATIONS, Migration, OpenError, SqliteSettings, SqliteStore,
+};
 use corro_testkit::at_seconds;
 
 const ORIGINAL: &[Migration] = &[Migration {
@@ -78,6 +80,34 @@ async fn a_newer_database_refuses_to_open() {
         }
     );
     assert!(error.to_string().contains("newer than this binary"));
+    // Plan §3.3: a newer database refuses to open with exit 2 (`usage-error`).
+    assert_eq!(error.exit_class(), ExitClass::Usage);
+    assert_eq!(
+        (error.exit_class().code(), error.exit_class().name()),
+        (2, "usage-error")
+    );
+}
+
+#[tokio::test]
+async fn an_edited_migration_and_an_unreadable_file_have_exit_classes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    open(&path, ORIGINAL).await.unwrap().close().await;
+    let edited = open(&path, EDITED).await.unwrap_err();
+    assert_eq!(edited.exit_class().code(), 2);
+    // A directory is not a database file.
+    let unreadable = open(dir.path(), ORIGINAL).await.unwrap_err();
+    assert!(
+        matches!(unreadable, OpenError::Unavailable(_)),
+        "{unreadable:?}"
+    );
+    assert_eq!(
+        (
+            unreadable.exit_class().code(),
+            unreadable.exit_class().name()
+        ),
+        (1, "runtime-error")
+    );
 }
 
 #[tokio::test]

@@ -104,6 +104,49 @@ pub enum OpenError {
     Sequence(#[from] MigrationError),
 }
 
+/// How the command line reports a failure, named as in its stable exit-code
+/// table (`corro exit-codes`, plan §2.9, INV-94).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitClass {
+    /// `runtime-error`, exit code 1.
+    Runtime,
+    /// `usage-error`, exit code 2.
+    Usage,
+}
+
+impl ExitClass {
+    /// The numeric exit code.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Runtime => 1,
+            Self::Usage => 2,
+        }
+    }
+
+    /// The stable exit-code name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Runtime => "runtime-error",
+            Self::Usage => "usage-error",
+        }
+    }
+}
+
+impl OpenError {
+    /// The exit class of an open failure. A schema this binary must not use
+    /// (newer, edited after it was applied, or out of sequence) refuses to open
+    /// with `usage-error` (exit 2, plan §3.3); a file that cannot be opened or
+    /// read is a `runtime-error` (exit 1).
+    pub const fn exit_class(&self) -> ExitClass {
+        match self {
+            Self::Unavailable(_) => ExitClass::Runtime,
+            Self::NewerSchema { .. } | Self::MigrationModified { .. } | Self::Sequence(_) => {
+                ExitClass::Usage
+            }
+        }
+    }
+}
+
 /// The SQLite store.
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
@@ -477,5 +520,14 @@ mod tests {
             Some("PRAGMA journal_mode = WAL")
         );
         assert!(pragmas.contains(&"PRAGMA busy_timeout = 5000".to_owned()));
+    }
+
+    #[test]
+    fn a_malformed_migration_list_is_a_usage_error() {
+        let error = OpenError::from(MigrationError::OutOfSequence {
+            expected: 1,
+            found: 2,
+        });
+        assert_eq!(error.exit_class(), ExitClass::Usage);
     }
 }
