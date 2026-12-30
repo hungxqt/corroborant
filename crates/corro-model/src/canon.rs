@@ -181,11 +181,24 @@ pub fn value_from_slice_strict(bytes: &[u8]) -> Result<Value, CanonError> {
 
 /// Strictly decodes canonical JSON into a record type.
 ///
-/// Record types should use `#[serde(deny_unknown_fields)]` so that decoding
-/// and re-encoding the record gives the input back byte for byte.
-pub fn from_slice_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CanonError> {
+/// The decoded record is encoded again and must give the input back byte for
+/// byte, so a record whose serde form normalises a field (a lenient duration
+/// or package URL, an absent optional field written back as `null`, an unknown
+/// field that is dropped) is rejected as [`CanonError::NotCanonical`].
+pub fn from_slice_strict<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T, CanonError> {
     let value = value_from_slice_strict(bytes)?;
-    serde_json::from_value(value).map_err(|error| CanonError::Schema(error.to_string()))
+    let record: T =
+        serde_json::from_value(value).map_err(|error| CanonError::Schema(error.to_string()))?;
+    let encoded = to_canonical_bytes(&record)?;
+    if encoded != bytes {
+        let offset = encoded
+            .iter()
+            .zip(bytes)
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| encoded.len().min(bytes.len()));
+        return Err(CanonError::NotCanonical { offset });
+    }
+    Ok(record)
 }
 
 /// Recursive-descent parser for the canonical subset of JSON.
@@ -573,7 +586,7 @@ mod tests {
 
     #[test]
     fn typed_strict_decoding_reports_schema_mismatches() {
-        #[derive(Debug, PartialEq, serde::Deserialize)]
+        #[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Record {
             alpha: String,
@@ -595,6 +608,49 @@ mod tests {
             from_slice_strict::<Record>(br#"{"zeta":7,"alpha":"x"}"#),
             Err(CanonError::NotCanonical { .. })
         ));
+    }
+
+    /// A record whose fields normalise when deserialised (plan M1 1.1, INV-99).
+    #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Policy {
+        keep: crate::duration::CanonDuration,
+        component: crate::purl::Purl,
+        note: Option<String>,
+    }
+
+    #[test]
+    fn typed_strict_decoding_rejects_records_that_do_not_re_encode() {
+        let canonical = br#"{"component":"pkg:npm/%40a/b@1","keep":"P30D","note":null}"#;
+        let policy: Policy = from_slice_strict(canonical).unwrap();
+        assert_eq!(to_canonical_bytes(&policy).unwrap(), canonical);
+        let lenient: [(&[u8], usize); 4] = [
+            // `PT720H` is the same duration as `P30D`.
+            (
+                br#"{"component":"pkg:npm/%40a/b@1","keep":"PT720H","note":null}"#,
+                41,
+            ),
+            // The npm scope must be written `%40`.
+            (
+                br#"{"component":"pkg:npm/@a/b@1","keep":"P30D","note":null}"#,
+                22,
+            ),
+            // PyPI names are normalised (PEP 503).
+            (
+                br#"{"component":"pkg:pypi/Django_REST@3.0","keep":"P30D","note":null}"#,
+                23,
+            ),
+            // An absent optional field is written back as `null`.
+            (br#"{"component":"pkg:npm/%40a/b@1","keep":"P30D"}"#, 45),
+        ];
+        for (input, offset) in lenient {
+            assert_eq!(
+                from_slice_strict::<Policy>(input),
+                Err(CanonError::NotCanonical { offset }),
+                "{}",
+                String::from_utf8_lossy(input)
+            );
+        }
     }
 
     fn arb_value() -> impl Strategy<Value = Value> {
@@ -644,5 +700,48 @@ mod tests {
                 prop_assert_eq!(to_canonical_value_bytes(&decoded).unwrap(), bytes);
             }
         }
+
+        #[test]
+        fn typed_records_round_trip_and_reject_every_other_spelling(
+            policy in arb_policy(),
+            position in any::<prop::sample::Index>(),
+            replacement in any::<u8>(),
+        ) {
+            let bytes = to_canonical_bytes(&policy).unwrap();
+            prop_assert_eq!(from_slice_strict::<Policy>(&bytes).unwrap(), policy);
+            let mut mutated = bytes.clone();
+            let index = position.index(mutated.len());
+            mutated[index] = replacement;
+            if let Ok(decoded) = from_slice_strict::<Policy>(&mutated) {
+                prop_assert_eq!(to_canonical_bytes(&decoded).unwrap(), mutated);
+            }
+        }
+    }
+
+    fn arb_policy() -> impl Strategy<Value = Policy> {
+        use crate::ecosystem::Ecosystem;
+        let component = prop_oneof![
+            "[A-Za-z0-9_-]{1,8}".prop_map(|n| (Ecosystem::Cargo, n)),
+            "[A-Za-z0-9._-]{1,8}".prop_map(|n| (Ecosystem::PyPi, n)),
+            ("[a-z0-9]{1,6}", "[A-Za-z0-9.-]{1,6}")
+                .prop_map(|(s, n)| (Ecosystem::Npm, format!("@{s}/{n}"))),
+            prop::collection::vec("[A-Za-z0-9.]{1,6}", 1..4)
+                .prop_map(|s| (Ecosystem::Go, s.join("/"))),
+        ];
+        (
+            0..=crate::duration::CanonDuration::MAX_SECONDS,
+            component,
+            "[A-Za-z0-9.+-]{1,8}",
+            proptest::option::of(any::<String>()),
+        )
+            .prop_map(|(seconds, (ecosystem, package), version, note)| Policy {
+                keep: crate::duration::CanonDuration::from_seconds(seconds)
+                    .unwrap_or(crate::duration::CanonDuration::ZERO),
+                component: crate::purl::Purl::new(ecosystem, &package, Some(&version))
+                    .unwrap_or_else(|_| {
+                        crate::purl::Purl::new(Ecosystem::Cargo, "fallback", None).unwrap()
+                    }),
+                note,
+            })
     }
 }
