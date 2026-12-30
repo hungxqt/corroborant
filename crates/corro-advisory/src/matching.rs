@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corro_model::Ecosystem;
+use corro_model::{Ecosystem, Purl};
 
 use crate::affected::{UndecidedReason, Verdict, assess};
 use crate::alias::{AliasGraph, AliasGroup, compare_ids};
@@ -70,60 +70,53 @@ impl AdvisoryMatch {
     pub fn records(&self) -> &[String] {
         &self.records
     }
-}
 
-/// Package names are compared as their ecosystem defines identity: PyPI names after PEP 503
-/// normalisation, every other ecosystem byte for byte.
-pub fn same_package(ecosystem: Ecosystem, left: &str, right: &str) -> bool {
-    match ecosystem {
-        Ecosystem::PyPi => pep503(left) == pep503(right),
-        Ecosystem::Cargo | Ecosystem::Npm | Ecosystem::Go => left == right,
+    /// The finding dedup key for this vulnerability on `component` (§2.7 step 7).
+    pub fn dedup_key(&self, component: &Purl) -> String {
+        dedup_key(self.winner_id(), component)
     }
 }
 
-/// PEP 503: lowercase, and every run of `-`, `_` and `.` becomes one `-`.
-fn pep503(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut in_run = false;
-    for c in name.chars() {
-        if matches!(c, '-' | '_' | '.') {
-            if !in_run {
-                out.push('-');
-            }
-            in_run = true;
-        } else {
-            out.extend(c.to_lowercase());
-            in_run = false;
-        }
-    }
-    out
+/// `dependency:<winner_id>:<purl@version>`.
+pub fn dedup_key(winner_id: &str, component: &Purl) -> String {
+    format!("dependency:{winner_id}:{component}")
 }
 
-fn names_package(ecosystem: Ecosystem, name: &str, package: Option<&Package>) -> bool {
+/// Whether an OSV package names the component. PyPI names compare after PEP 503
+/// normalisation (as in the component's Package-URL); other ecosystems compare the
+/// ecosystem-native name byte for byte.
+fn names_package(component: &Purl, package_name: &str, package: Option<&Package>) -> bool {
+    let ecosystem = component.ecosystem();
     package.is_some_and(|package| {
         package.ecosystem == osv_ecosystem(ecosystem)
-            && same_package(ecosystem, &package.name, name)
+            && match ecosystem {
+                Ecosystem::PyPi => Purl::new(ecosystem, &package.name, None)
+                    .is_ok_and(|osv| osv.name() == component.name()),
+                Ecosystem::Cargo | Ecosystem::Npm | Ecosystem::Go => package.name == package_name,
+            }
     })
 }
 
-/// Matches `name@version` in `ecosystem` against `revisions`: every stored revision of every
-/// record that may name the package. Records that do not name it are ignored.
+/// Matches `component` (a Package-URL with version) against `revisions`: every stored
+/// revision of every record that may name the package. Records that do not name it are
+/// ignored. A component without a version is undecided for every record that names it.
 ///
 /// The result has one entry per affected or undecided vulnerability, ordered by winner. It
 /// depends only on the set of revisions, not on their order.
 pub fn match_component<'a>(
-    ecosystem: Ecosystem,
-    name: &str,
-    version: &str,
+    component: &Purl,
     revisions: impl IntoIterator<Item = &'a OsvRecord>,
 ) -> Vec<AdvisoryMatch> {
+    let ecosystem = component.ecosystem();
+    let package_name = component.package_name();
+    let version = component.version().unwrap_or_default();
     let mut graph = AliasGraph::new();
     let mut verdicts: BTreeMap<&str, Verdict> = BTreeMap::new();
     for record in revisions {
         let entries: Vec<_> = record
             .affected
             .iter()
-            .filter(|entry| names_package(ecosystem, name, entry.package.as_ref()))
+            .filter(|entry| names_package(component, &package_name, entry.package.as_ref()))
             .collect();
         if entries.is_empty() {
             continue;
@@ -227,18 +220,51 @@ pub fn undecided_gaps(matches: &[AdvisoryMatch]) -> Vec<MatchGap> {
 mod tests {
     use super::*;
 
+    fn names(component: (Ecosystem, &str), osv: (&str, &str)) -> bool {
+        let purl = Purl::new(component.0, component.1, Some("1.0.0")).unwrap();
+        let package = Package {
+            ecosystem: osv.0.to_owned(),
+            name: osv.1.to_owned(),
+            purl: None,
+        };
+        names_package(&purl, &purl.package_name(), Some(&package))
+    }
+
     #[test]
-    fn pep503_normalises_pypi_names_only() {
-        assert!(same_package(Ecosystem::PyPi, "Django", "django"));
-        assert!(same_package(
-            Ecosystem::PyPi,
-            "zope.interface",
-            "Zope__Interface"
+    fn package_identity_follows_the_ecosystem() {
+        assert!(names((Ecosystem::PyPi, "django"), ("PyPI", "Django")));
+        assert!(names(
+            (Ecosystem::PyPi, "Zope__Interface"),
+            ("PyPI", "zope.interface")
         ));
-        assert!(same_package(Ecosystem::PyPi, "a-_.b", "A-B"));
-        assert!(!same_package(Ecosystem::PyPi, "ab", "a-b"));
-        assert!(!same_package(Ecosystem::Npm, "Left-Pad", "left-pad"));
-        assert!(!same_package(Ecosystem::Cargo, "serde_json", "serde-json"));
+        assert!(!names((Ecosystem::PyPi, "ab"), ("PyPI", "a-b")));
+        assert!(!names((Ecosystem::PyPi, "django"), ("pypi", "django")));
+        assert!(names(
+            (Ecosystem::Npm, "@types/node"),
+            ("npm", "@types/node")
+        ));
+        assert!(!names((Ecosystem::Npm, "left-pad"), ("npm", "Left-Pad")));
+        assert!(!names(
+            (Ecosystem::Cargo, "serde_json"),
+            ("crates.io", "serde-json")
+        ));
+        assert!(names(
+            (Ecosystem::Go, "golang.org/x/net"),
+            ("Go", "golang.org/x/net")
+        ));
+        assert!(!names(
+            (Ecosystem::Go, "golang.org/x/net"),
+            ("npm", "golang.org/x/net")
+        ));
+    }
+
+    #[test]
+    fn dedup_keys_carry_the_winner_and_the_versioned_purl() {
+        let purl = Purl::new(Ecosystem::Npm, "@scope/pkg", Some("1.2.3")).unwrap();
+        assert_eq!(
+            dedup_key("CVE-2026-0001", &purl),
+            "dependency:CVE-2026-0001:pkg:npm/%40scope/pkg@1.2.3"
+        );
     }
 
     #[test]

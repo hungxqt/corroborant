@@ -95,12 +95,18 @@ impl Verdict {
     }
 }
 
-/// Evaluates one `affected[]` entry for `version` of a package in `ecosystem`.
+/// Evaluates one `affected[]` entry for `version` of a package in `ecosystem`. An empty
+/// `version` stands for an unknown version: it is undecided for every range that would need
+/// it.
 pub fn assess(ecosystem: Ecosystem, version: &str, entry: &Affected) -> Verdict {
     if in_versions(ecosystem, version, &entry.versions) {
         return Verdict::Affected;
     }
-    let mut verdict = Verdict::NotAffected;
+    let mut verdict = if version.is_empty() && !entry.versions.is_empty() {
+        Verdict::undecided(UndecidedReason::ComponentVersionUnparsable)
+    } else {
+        Verdict::NotAffected
+    };
     for range in &entry.ranges {
         verdict = verdict.union(assess_range(ecosystem, version, range));
         if verdict == Verdict::Affected {
@@ -111,7 +117,11 @@ pub fn assess(ecosystem: Ecosystem, version: &str, entry: &Affected) -> Verdict 
 }
 
 /// `IncludedInVersions`: equal text, or equal under the ecosystem's scheme when both parse.
+/// An empty (unknown) version is never listed.
 fn in_versions(ecosystem: Ecosystem, version: &str, versions: &[String]) -> bool {
+    if version.is_empty() {
+        return false;
+    }
     let parsed = Version::for_ecosystem(ecosystem, version).ok();
     versions.iter().any(|listed| {
         listed == version
@@ -488,6 +498,25 @@ mod tests {
             Ecosystem::Cargo,
             &e,
             &[("0.5.0", undecided(UndecidedReason::InvalidEventVersion))],
+        );
+    }
+
+    #[test]
+    fn an_unknown_version_is_undecided() {
+        let listed = entry(Vec::new(), &["1.0.0"]);
+        check(
+            Ecosystem::Cargo,
+            &listed,
+            &[("", undecided(UndecidedReason::ComponentVersionUnparsable))],
+        );
+        let ranged = entry(
+            vec![range(RangeKind::SemVer, &[intro("0"), fixed("1.0.0")])],
+            &[],
+        );
+        check(
+            Ecosystem::Cargo,
+            &ranged,
+            &[("", undecided(UndecidedReason::ComponentVersionUnparsable))],
         );
     }
 

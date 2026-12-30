@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use corro_advisory::affected::{UndecidedReason, Verdict};
 use corro_advisory::matching::{AdvisoryMatch, MatchStatus, match_component};
 use corro_advisory::osv::{Affected, Event, OsvRecord, Package, Range, RangeKind};
-use corro_model::Ecosystem;
+use corro_model::{Ecosystem, Purl};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{select, subsequence};
@@ -73,6 +73,10 @@ fn record() -> impl Strategy<Value = OsvRecord> {
         )
 }
 
+fn acme(version: &str) -> Purl {
+    Purl::new(Ecosystem::Cargo, "acme", Some(version)).unwrap_or_else(|e| panic!("{e}"))
+}
+
 /// Matching output reduced to comparable values.
 fn summary(matches: &[AdvisoryMatch]) -> Vec<(String, Vec<String>, MatchStatus, Vec<String>)> {
     matches
@@ -119,13 +123,13 @@ proptest! {
         records in vec(record(), 0..8),
         version in select(VERSIONS.to_vec()),
     ) {
-        let forward = match_component(Ecosystem::Cargo, "acme", version, &records);
+        let forward = match_component(&acme(version), &records);
         let mut reversed = records.clone();
         reversed.reverse();
-        let backward = match_component(Ecosystem::Cargo, "acme", version, &reversed);
+        let backward = match_component(&acme(version), &reversed);
         prop_assert_eq!(summary(&forward), summary(&backward));
         let doubled: Vec<&OsvRecord> = records.iter().chain(&records).collect();
-        let twice = match_component(Ecosystem::Cargo, "acme", version, doubled);
+        let twice = match_component(&acme(version), doubled);
         prop_assert_eq!(summary(&forward), summary(&twice));
     }
 
@@ -135,9 +139,9 @@ proptest! {
         right in vec(record(), 0..5),
         version in select(VERSIONS.to_vec()),
     ) {
-        let only_left = match_component(Ecosystem::Cargo, "acme", version, &left);
+        let only_left = match_component(&acme(version), &left);
         let both: Vec<&OsvRecord> = left.iter().chain(&right).collect();
-        let merged = match_component(Ecosystem::Cargo, "acme", version, both);
+        let merged = match_component(&acme(version), both);
         let ids: BTreeSet<&str> = left.iter().map(|r| r.id.as_str()).collect();
         for id in ids {
             if status_of(&only_left, id) == Some(MatchStatus::Affected) {
@@ -154,7 +158,7 @@ proptest! {
         records in vec(record(), 0..8),
         version in select(VERSIONS.to_vec()),
     ) {
-        let matches = match_component(Ecosystem::Cargo, "acme", version, &records);
+        let matches = match_component(&acme(version), &records);
         let mut seen = BTreeSet::new();
         for m in &matches {
             prop_assert!(seen.insert(m.winner_id().to_owned()));
