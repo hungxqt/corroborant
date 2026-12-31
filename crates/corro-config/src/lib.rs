@@ -7,7 +7,9 @@
 
 pub mod paths;
 pub mod profile;
+pub mod purge;
 pub mod retention;
+pub mod retention_policy;
 pub mod sandbox;
 pub mod sources;
 
@@ -20,7 +22,15 @@ use corro_kernel::window::{SkewError, SkewTolerance};
 use corro_model::{CanonDuration, RetentionClass, Severity};
 
 pub use profile::{BuiltinProfile, Profile, ReportFormat};
+pub use purge::{
+    ContentPurger, KernelContentPurger, LegalHoldChecker, PurgeError, PurgeReport,
+    StoreLegalHoldChecker, purge_job_id, run_retention, run_retention_purge,
+};
 pub use retention::{Retention, RetentionSettings, Shortening};
+pub use retention_policy::{
+    LOAD_POLICY_ACTION, POLICY_SCHEMA, PolicyLoadError, RetentionRule, SignedRetentionPolicy,
+    VerifiedRetentionPolicy, approve_retention, load_retention_policy,
+};
 pub use sandbox::SandboxSettings;
 pub use sources::AdvisorySources;
 

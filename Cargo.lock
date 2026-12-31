@@ -584,9 +584,16 @@ version = "0.0.0"
 dependencies = [
  "corro-kernel",
  "corro-model",
+ "corro-store",
+ "corro-store-sqlite",
+ "corro-testkit",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
+ "tokio",
  "toml",
+ "tracing",
  "url",
 ]
 

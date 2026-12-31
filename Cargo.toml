@@ -54,6 +54,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.27"
 tokio = "1.55.1"
 toml = "1.2.3"
+tracing = "0.1.45"
 trybuild = "1.0.128"
 url = "2.5.9"
 # WebAssembly sandbox (plugin host only): component model compiled by Cranelift, synchronous calls.
