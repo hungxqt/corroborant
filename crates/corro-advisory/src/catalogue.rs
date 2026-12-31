@@ -388,6 +388,7 @@ async fn commit_batch<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     source: Option<&AdvisorySourceRecord>,
     sync_run: &SyncRunRecord,
+    run_exists: bool,
     writes: Vec<Write>,
     batch: u64,
 ) -> Result<(), CatalogueError> {
@@ -395,9 +396,17 @@ async fn commit_batch<S: CatalogueStore>(
     if let Some(source) = source {
         work.push(Write::PutAdvisorySource(source.clone()));
     }
-    work.push(Write::PutSyncRun(sync_run.clone()));
+    let finish_after = run_exists && sync_run.finished_at.is_some();
+    if !run_exists {
+        work.push(Write::PutSyncRun(sync_run.clone()));
+    } else if !finish_after {
+        work.push(Write::AdvanceSyncRun(sync_run.clone()));
+    }
     for write in writes {
         work.push(write);
+    }
+    if finish_after {
+        work.push(Write::FinishSyncRun(sync_run.clone()));
     }
     let action = if sync_run.finished_at.is_some() {
         IMPORT_ACTION
@@ -440,6 +449,7 @@ async fn commit_import<S: CatalogueStore>(
         context,
         create_source.then_some(source),
         &sync_run,
+        false,
         writes,
         1,
     )
@@ -511,20 +521,22 @@ pub async fn import_osv_with<S: CatalogueStore>(
     require_live(&source)?;
     let input = surveyed.sha256;
     let run_id = sync_run_id(context.boundary, &source_id, input)?;
-    let (counts, started_at) = match context.store.import_run(context.boundary, &run_id).await? {
-        Some(run) if run.finished_at.is_some() => return Ok(already_imported(&source_id, run)),
-        // An interrupted run of the same input: resume after the documents it counted.
-        Some(run) => (
-            SyncCounts {
-                processed: run.processed,
-                skipped: run.skipped,
-                quarantined: run.quarantined,
-                unattached: run.unattached,
-            },
-            run.started_at,
-        ),
-        None => (SyncCounts::default(), context.now),
-    };
+    let (counts, started_at, mut run_exists) =
+        match context.store.import_run(context.boundary, &run_id).await? {
+            Some(run) if run.finished_at.is_some() => return Ok(already_imported(&source_id, run)),
+            // An interrupted run of the same input: resume after the documents it counted.
+            Some(run) => (
+                SyncCounts {
+                    processed: run.processed,
+                    skipped: run.skipped,
+                    quarantined: run.quarantined,
+                    unattached: run.unattached,
+                },
+                run.started_at,
+                true,
+            ),
+            None => (SyncCounts::default(), context.now, false),
+        };
 
     // Second read: the documents, in name order, one batch at a time.
     let mut documents = OsvInput::open(path)?;
@@ -616,7 +628,16 @@ pub async fn import_osv_with<S: CatalogueStore>(
             exhausted.then_some(context.now),
         );
         batches += 1;
-        commit_batch(context, create_source.take(), &sync_run, writes, batches).await?;
+        commit_batch(
+            context,
+            create_source.take(),
+            &sync_run,
+            run_exists,
+            writes,
+            batches,
+        )
+        .await?;
+        run_exists = true;
         if exhausted {
             return Ok(ImportOutcome {
                 source_id,
