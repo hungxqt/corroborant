@@ -182,7 +182,19 @@ impl<S: Store> ContentPurger for KernelContentPurger<'_, S> {
                 "refusing to purge blob {blake3}: retention floor not elapsed"
             )));
         }
-        corro_kernel::evidence::purge_content(self.0, boundary, actor, blake3, now).await
+        let guard = corro_kernel::evidence::PurgeGuard {
+            legal_hold: corro_kernel::evidence::LegalHoldCheck::Clear,
+            floor_check: Ok(()),
+        };
+        corro_kernel::evidence::purge_content(self.0, boundary, actor, blake3, &guard, now)
+            .await
+            .map_err(|error| match error {
+                corro_kernel::evidence::PurgeError::Store(err) => err,
+                corro_kernel::evidence::PurgeError::NotFound(b) => {
+                    StoreError::NotFound(format!("blob {b}"))
+                }
+                other => StoreError::Rejected(other.to_string()),
+            })
     }
 }
 

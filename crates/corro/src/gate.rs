@@ -108,7 +108,7 @@ mod tests {
                 subject: "app".to_owned(),
                 run: run.clone(),
                 admitted_at: UtcTimestamp::EPOCH,
-                run_manifest: Vec::new(),
+                serial_seed: Vec::new(),
                 components: Vec::new(),
                 dependencies: Vec::new(),
             },

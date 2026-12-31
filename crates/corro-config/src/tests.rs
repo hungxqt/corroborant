@@ -105,7 +105,7 @@ fn the_reference_file_is_a_valid_configuration_of_the_defaults() {
         .replace("\"/opt/", "\"C:/opt/");
     #[cfg(not(windows))]
     let reference = REFERENCE;
-    let config = Config::parse(&reference).unwrap();
+    let config = Config::parse(reference).unwrap();
     let defaults = Config::default();
     assert_eq!(config.gate, defaults.gate);
     assert_eq!(config.sandbox, defaults.sandbox);

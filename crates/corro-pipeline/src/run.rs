@@ -719,7 +719,7 @@ where
         subject: ctx.payload.subject.clone(),
         run: scan_run_id.clone(),
         admitted_at,
-        run_manifest: run_manifest.clone(),
+        serial_seed: run_manifest.clone(),
         components: export_components,
         dependencies: export_edges,
     };

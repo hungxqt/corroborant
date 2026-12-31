@@ -238,12 +238,16 @@ pub async fn load_report<S: Store>(
     let catalogue_versions = store.catalogue_versions(boundary).await?;
     let catalogues: Vec<CatalogueAge> = ecosystems
         .into_iter()
-        .map(|ecosystem| CatalogueAge {
-            ecosystem,
-            as_of: cat_cov
-                .osv
-                .get(&ecosystem)
-                .map(|detail| detail.as_of.clone()),
+        .map(|ecosystem| {
+            let detail = cat_cov.osv.get(&ecosystem);
+            CatalogueAge {
+                ecosystem,
+                as_of: detail.map(|d| d.as_of.clone()),
+                source_state: detail.map(|d| d.source_state.as_str().to_owned()),
+                latest_status: detail.map(|d| d.latest_status.as_str().to_owned()),
+                quarantined: detail.map_or(0, |d| d.quarantined),
+                unattached: detail.map_or(0, |d| d.unattached),
+            }
         })
         .collect();
     let coverage = Coverage {
@@ -352,7 +356,7 @@ pub async fn load_report<S: Store>(
         subject: subject.clone(),
         run: scan_run_id.clone(),
         admitted_at: run.admitted_at,
-        run_manifest,
+        serial_seed: run_manifest,
         components: export_components,
         dependencies: export_edges,
     };
