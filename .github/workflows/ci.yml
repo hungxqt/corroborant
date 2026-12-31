@@ -89,7 +89,8 @@ jobs:
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
       - run: cargo install --locked wasm-tools --version 1.264.0
       - run: cargo xtask build-plugins --dev-key
-      - run: cargo test -p corro-plugin-host --locked --test dev_bundle -- --ignored
+      # The dev bundle verifies, and the real analyzer runs in the sandbox twice with equal bytes.
+      - run: cargo test -p corro-plugin-host --locked -- --ignored
 
   dco:
     if: github.event_name == 'pull_request'

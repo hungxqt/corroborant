@@ -1,14 +1,21 @@
 //! Plugin host: loads signed analyzer components and runs them in the
-//! WebAssembly sandbox. M5 adds Wasmtime; the scaffold holds the limits and
-//! the probe contract the gate depends on (INV-12, INV-13).
+//! WebAssembly sandbox (INV-12, INV-13).
 //!
-//! [`registry`] verifies signed plugin bundles against the keys in [`trust`].
+//! [`registry`] verifies signed plugin bundles against the keys in [`trust`]. A [`Sandbox`]
+//! compiles a verified bundle into an [`Analyzer`], whose [`Analyzer::run_sca`] takes the
+//! gate's [`corro_kernel::Permit`] by value and runs the component under fuel, deadline, memory
+//! and output limits with an empty, deterministic WASI context. [`WasmSandboxProbe`] is the
+//! probe the execution gate consults before it admits a run.
 
+mod bindings;
 pub mod registry;
+mod run;
+mod sandbox;
 pub mod trust;
+mod wasi;
 
-use corro_kernel::gate::SandboxProbe;
-use corro_kernel::refusal::RefusalReason;
+pub use run::{AcquiredInput, Analyzer, RAW_OUTPUT_SCHEMA, RunError, ScaOutput};
+pub use sandbox::{LimitKind, Sandbox, WasmSandboxProbe};
 
 /// Resource limits applied to every analyzer run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +30,16 @@ pub struct ResourceLimits {
     pub output_bytes: u64,
 }
 
+impl ResourceLimits {
+    /// True when a limit is zero; a zero limit cannot be enforced as a bound (INV-13).
+    pub const fn any_zero(&self) -> bool {
+        self.fuel == 0
+            || self.memory_bytes == 0
+            || self.wall_clock_ms == 0
+            || self.output_bytes == 0
+    }
+}
+
 impl Default for ResourceLimits {
     fn default() -> Self {
         Self {
@@ -31,58 +48,5 @@ impl Default for ResourceLimits {
             wall_clock_ms: 300_000,
             output_bytes: 64 << 20,
         }
-    }
-}
-
-/// Probe for the WebAssembly sandbox; M5 also builds the engine and a probe component.
-#[derive(Debug, Clone, Copy)]
-pub struct WasmSandboxProbe {
-    limits: ResourceLimits,
-}
-
-impl WasmSandboxProbe {
-    /// A probe for the given limits.
-    pub const fn new(limits: ResourceLimits) -> Self {
-        Self { limits }
-    }
-}
-
-impl SandboxProbe for WasmSandboxProbe {
-    fn probe(&self) -> Result<(), RefusalReason> {
-        let limits = self.limits;
-        let any_zero = limits.fuel == 0
-            || limits.memory_bytes == 0
-            || limits.wall_clock_ms == 0
-            || limits.output_bytes == 0;
-        if any_zero {
-            // A zero limit cannot be enforced as a bound; refuse instead (INV-13).
-            return Err(RefusalReason::ResourceLimitsUnavailable);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_limits_are_enforceable() {
-        assert_eq!(
-            WasmSandboxProbe::new(ResourceLimits::default()).probe(),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_zero_limit_refuses() {
-        let limits = ResourceLimits {
-            fuel: 0,
-            ..ResourceLimits::default()
-        };
-        assert_eq!(
-            WasmSandboxProbe::new(limits).probe(),
-            Err(RefusalReason::ResourceLimitsUnavailable)
-        );
     }
 }
