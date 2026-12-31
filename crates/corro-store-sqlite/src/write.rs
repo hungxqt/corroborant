@@ -1,12 +1,14 @@
 //! Write statements, applied inside the caller's transaction.
 
 use corro_model::{
-    AuditDraft, AuditLink, BoundaryId, EngagementStatus, EvidenceLink, SyncRunId, sha256,
+    AuditDraft, AuditLink, BoundaryId, EngagementId, EngagementStatus, EvidenceLink, FindingId,
+    JobId, ScanRunId, SyncRunId, sha256,
 };
 use corro_store::{
     AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, ScanStatus, StoreError,
     StoreResult, SyncRunRecord, SyncStatus, Write,
 };
+use serde_json::json;
 use sqlx::sqlite::SqliteConnection;
 
 use crate::codec::{self, db_error, int};
@@ -89,6 +91,31 @@ pub(crate) async fn insert_audit(conn: &mut SqliteConnection, link: &AuditLink) 
     .execute(conn)
     .await
     .map_err(db_error)?;
+    Ok(())
+}
+
+/// Verifies every `Write::PutBlob` digest in `work` on a blocking thread before
+/// opening the SQLite write transaction (F19).
+pub(crate) async fn verify_blobs_in_unit(work: &corro_store::UnitOfWork) -> StoreResult<()> {
+    for write in work.writes() {
+        if let Write::PutBlob(blob) = write {
+            let bytes = blob.bytes.clone();
+            let expected_blake3 = blob.blake3;
+            let expected_sha256 = blob.sha256;
+            let ok = tokio::task::spawn_blocking(move || {
+                let actual_blake3 =
+                    corro_model::Blake3Digest::from_bytes(*blake3::hash(&bytes).as_bytes());
+                actual_blake3 == expected_blake3 && sha256(&bytes) == expected_sha256
+            })
+            .await
+            .map_err(|e| StoreError::Unavailable(format!("blob hash task failed: {e}")))?;
+            if !ok {
+                return Err(StoreError::Integrity(format!(
+                    "blob {expected_blake3} does not match its digests"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -223,6 +250,15 @@ pub(crate) async fn apply(
             expected_version,
         } => {
             require_jcs("engagement policy", &record.policy_jcs)?;
+            let expected_id =
+                EngagementId::derive(&json!({"boundary": boundary, "slug": record.slug}))
+                    .map_err(|e| StoreError::Integrity(e.to_string()))?;
+            if record.id != expected_id {
+                return Err(StoreError::Integrity(format!(
+                    "engagement id {} does not match natural key (expected {expected_id})",
+                    record.id
+                )));
+            }
             if sha256(record.policy_jcs.as_bytes()) != record.policy_sha256 {
                 return Err(StoreError::Integrity(format!(
                     "engagement {} policy does not match its hash",
@@ -331,6 +367,29 @@ pub(crate) async fn apply(
             link,
         } => append_evidence(conn, boundary, expected_head, link).await?,
         Write::PutEvidenceCheckpoint(checkpoint) => {
+            // F13: checkpoint must name an existing evidence_link with the same hash.
+            let link_row = sqlx::query(
+                "SELECT link_hash FROM evidence_link \
+                 WHERE boundary_id = ? AND engagement_id = ? AND seq = ?",
+            )
+            .bind(b)
+            .bind(checkpoint.engagement.as_str())
+            .bind(int(checkpoint.seq)?)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| {
+                StoreError::Integrity(format!(
+                    "checkpoint {} of {} names a missing evidence link",
+                    checkpoint.seq, checkpoint.engagement
+                ))
+            })?;
+            if codec::digest(&link_row, "link_hash")? != checkpoint.link_hash {
+                return Err(StoreError::Integrity(format!(
+                    "checkpoint {} of {} hash does not match evidence link",
+                    checkpoint.seq, checkpoint.engagement
+                )));
+            }
             sqlx::query(
                 "INSERT OR IGNORE INTO evidence_checkpoint (boundary_id, engagement_id, seq, \
                  link_hash, signer_fp, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -376,6 +435,15 @@ pub(crate) async fn apply(
         }
         Write::PutBlob(blob) => put_blob(conn, b, blob).await?,
         Write::PutScanRun(run) => {
+            let expected_id =
+                ScanRunId::derive(&json!({"engagement": run.engagement, "ordinal": run.ordinal}))
+                    .map_err(|e| StoreError::Integrity(e.to_string()))?;
+            if run.id != expected_id {
+                return Err(StoreError::Integrity(format!(
+                    "scan run id {} does not match natural key (expected {expected_id})",
+                    run.id
+                )));
+            }
             sqlx::query(
                 "INSERT INTO scan_run (boundary_id, id, engagement_id, ordinal, target, status, \
                  admitted_at, finished_at, run_manifest_sha256, coverage_status) \
@@ -508,7 +576,17 @@ pub(crate) async fn apply(
             findings,
         } => {
             for finding in findings {
-                sqlx::query(
+                let expected_id = FindingId::derive(
+                    &json!({"engagement": engagement, "dedup_key": finding.dedup_key}),
+                )
+                .map_err(|e| StoreError::Integrity(e.to_string()))?;
+                if finding.id != expected_id {
+                    return Err(StoreError::Integrity(format!(
+                        "finding id {} does not match natural key (expected {expected_id})",
+                        finding.id
+                    )));
+                }
+                let done = sqlx::query(
                     "INSERT INTO finding (boundary_id, id, engagement_id, dedup_key, kind, status, \
                      first_seen_run, last_seen_run, version) VALUES (?, ?, ?, ?, ?, 'new', ?, ?, 1) \
                      ON CONFLICT (boundary_id, id) DO UPDATE SET \
@@ -532,6 +610,12 @@ pub(crate) async fn apply(
                     )),
                     other => other,
                 })?;
+                if done.rows_affected() == 0 {
+                    return Err(StoreError::Integrity(format!(
+                        "finding {} conflicts with existing engagement or dedup key",
+                        finding.id
+                    )));
+                }
             }
         }
         Write::PutRanking(ranking) => {
@@ -647,6 +731,18 @@ pub(crate) async fn apply(
             }
         }
         Write::PutSyncRun(run) => {
+            let expected_id = SyncRunId::derive(&json!({
+                "boundary": boundary,
+                "source": run.source_id,
+                "input_sha256": run.input_sha256.to_string(),
+            }))
+            .map_err(|e| StoreError::Integrity(e.to_string()))?;
+            if run.id != expected_id {
+                return Err(StoreError::Integrity(format!(
+                    "sync run id {} does not match natural key (expected {expected_id})",
+                    run.id
+                )));
+            }
             sqlx::query(
                 "INSERT INTO sync_run (boundary_id, id, source_id, input_sha256, status, processed, \
                  skipped, quarantined, unattached, started_at, finished_at) \
@@ -680,20 +776,59 @@ pub(crate) async fn apply(
         Write::EnqueueJob(job) => {
             require_jcs("job idempotency key", &job.idempotency_key)?;
             require_jcs("job payload", &job.payload_jcs)?;
-            sqlx::query(
-                "INSERT OR IGNORE INTO job (boundary_id, id, kind, idempotency_key, state, \
-                 payload_jcs, fencing_token, attempts, not_before) \
-                 VALUES (?, ?, ?, ?, 'queued', ?, 0, 0, ?)",
+            let key_value = corro_model::value_from_slice_strict(job.idempotency_key.as_bytes())
+                .map_err(|e| StoreError::Integrity(format!("job idempotency key: {e}")))?;
+            let expected_id = JobId::derive(&json!({
+                "boundary": boundary,
+                "kind": job.kind.as_str(),
+                "idempotency_key": key_value,
+            }))
+            .map_err(|e| StoreError::Integrity(e.to_string()))?;
+            if job.id != expected_id {
+                return Err(StoreError::Integrity(format!(
+                    "job id {} does not match natural key (expected {expected_id})",
+                    job.id
+                )));
+            }
+            let existing = sqlx::query(
+                "SELECT kind, idempotency_key, payload_jcs FROM job \
+                 WHERE boundary_id = ? AND id = ?",
             )
             .bind(b)
             .bind(job.id.as_str())
-            .bind(job.kind.as_str())
-            .bind(job.idempotency_key.as_str())
-            .bind(job.payload_jcs.as_str())
-            .bind(job.not_before.to_string())
-            .execute(conn)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(db_error)?;
+            if let Some(row) = existing {
+                let stored_kind = codec::text(&row, "kind")?;
+                let stored_key = codec::text(&row, "idempotency_key")?;
+                let stored_payload = codec::text(&row, "payload_jcs")?;
+                if stored_kind != job.kind.as_str()
+                    || stored_key != job.idempotency_key
+                    || stored_payload != job.payload_jcs
+                {
+                    return Err(StoreError::Conflict {
+                        entity: format!("job {}", job.id),
+                        expected: "matching kind, idempotency_key and payload".to_owned(),
+                        found: "different payload".to_owned(),
+                    });
+                }
+            } else {
+                sqlx::query(
+                    "INSERT INTO job (boundary_id, id, kind, idempotency_key, state, \
+                     payload_jcs, fencing_token, attempts, not_before) \
+                     VALUES (?, ?, ?, ?, 'queued', ?, 0, 0, ?)",
+                )
+                .bind(b)
+                .bind(job.id.as_str())
+                .bind(job.kind.as_str())
+                .bind(job.idempotency_key.as_str())
+                .bind(job.payload_jcs.as_str())
+                .bind(job.not_before.to_string())
+                .execute(conn)
+                .await
+                .map_err(db_error)?;
+            }
         }
         Write::PutRetentionPolicy(policy) => {
             require_jcs("retention policy", &policy.policy_jcs)?;
@@ -840,14 +975,8 @@ async fn append_evidence(
 }
 
 async fn put_blob(conn: &mut SqliteConnection, b: &str, blob: BlobWrite) -> StoreResult<()> {
-    let actual_blake3 =
-        corro_model::Blake3Digest::from_bytes(*blake3::hash(&blob.bytes).as_bytes());
-    if actual_blake3 != blob.blake3 || sha256(&blob.bytes) != blob.sha256 {
-        return Err(StoreError::Integrity(format!(
-            "blob {} does not match its digests",
-            blob.blake3
-        )));
-    }
+    // Digests were already verified on a blocking thread before opening the
+    // transaction (F19); direct unit callers also remain safe.
     let existing = sqlx::query(
         "SELECT retention_class, created_at, purged_at FROM blob \
          WHERE boundary_id = ? AND blake3 = ?",

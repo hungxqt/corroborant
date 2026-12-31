@@ -139,11 +139,12 @@ pub async fn submit<S: Store>(
         .ok_or(PipelineError::InvalidPath)?
         .to_owned();
     let subject = project_subject(&request.target);
-    let key_bytes = to_canonical_value_bytes(&json!({
+    let key_value = json!({
         "engagement": request.engagement,
         "ordinal": request.ordinal,
-    }))
-    .map_err(|e| PipelineError::Canon(e.to_string()))?;
+    });
+    let key_bytes =
+        to_canonical_value_bytes(&key_value).map_err(|e| PipelineError::Canon(e.to_string()))?;
     let payload = ScanPayload {
         schema: SCAN_JOB_SCHEMA.to_owned(),
         engagement: request.engagement.clone(),
@@ -153,11 +154,11 @@ pub async fn submit<S: Store>(
     };
     let payload_bytes = corro_model::to_canonical_bytes(&payload)
         .map_err(|e| PipelineError::Canon(e.to_string()))?;
+    // Plan §3.2: job id derives from {boundary, kind, idempotency_key}.
     let id = JobId::derive(&json!({
         "boundary": boundary,
-        "engagement": request.engagement,
         "kind": JobKind::Scan.as_str(),
-        "ordinal": request.ordinal,
+        "idempotency_key": key_value,
     }))?;
     let spec = JobSpec {
         id: id.clone(),

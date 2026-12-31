@@ -247,6 +247,7 @@ impl Store for SqliteStore {
         work: UnitOfWork,
         audit: AuditDraft,
     ) -> StoreResult<CommitReceipt> {
+        write::verify_blobs_in_unit(&work).await?;
         let mut tx = self.begin().await?;
         let (receipt, purged) = apply_unit(&mut tx, boundary, work, audit).await?;
         tx.commit().await.map_err(codec::db_error)?;
@@ -599,5 +600,40 @@ mod tests {
             found: 2,
         });
         assert_eq!(error.exit_class(), ExitClass::Usage);
+    }
+
+    #[tokio::test]
+    async fn live_connection_enforces_required_pragmas() {
+        // F21: verify the actual pooled connection rather than SqliteSettings::pragmas().
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("pragmas.sqlite"), UtcTimestamp::EPOCH)
+            .await
+            .unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        let sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(sync, 2); // FULL
+        let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(fk, 1);
+        let trusted: i64 = sqlx::query_scalar("PRAGMA trusted_schema")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(trusted, 0);
+        let timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        store.close().await;
     }
 }

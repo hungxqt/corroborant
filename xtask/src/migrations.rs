@@ -101,6 +101,77 @@ pub fn parse_frozen(text: &str) -> Result<Vec<(String, String)>, String> {
     Ok(entries)
 }
 
+/// Parses `[workspace.package] version = "X.Y.Z"` from `Cargo.toml`.
+pub fn workspace_version(root: &Path) -> Result<String, String> {
+    let path = root.join("Cargo.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let table: toml::Table = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    table
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("version"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "Cargo.toml has no [workspace.package] version".to_owned())
+}
+
+fn parse_semver3(text: &str) -> Option<(u64, u64, u64)> {
+    let core = text.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Checks R-20 backfill headers (`-- corro:backfill expires=<version>`) across all migrations (F22).
+pub fn check_backfills(
+    root: &Path,
+    files: &BTreeMap<String, Vec<String>>,
+    current_version: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(current) = parse_semver3(current_version) else {
+        problems.push(format!(
+            "cannot parse workspace version {current_version:?} for R-20 backfill check"
+        ));
+        return problems;
+    };
+    for (backend, names) in files {
+        let dir = root.join(backend).join("migrations");
+        for file in names {
+            let path = dir.join(file);
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    problems.push(format!("{backend}/migrations/{file}: {error}"));
+                    continue;
+                }
+            };
+            for line in text.lines() {
+                if let Some(rest) = line.trim().strip_prefix("-- corro:backfill expires=") {
+                    let expires = rest.trim();
+                    match parse_semver3(expires) {
+                        Some(exp) if current > exp => problems.push(format!(
+                            "{backend}/migrations/{file} backfill expired at {expires} (workspace is {current_version})"
+                        )),
+                        Some(_) => {}
+                        None => problems.push(format!(
+                            "{backend}/migrations/{file} has malformed backfill header: {line}"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
 /// Checks every backend's frozen list against the files on disk.
 pub fn check_frozen(root: &Path, files: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let mut problems = Vec::new();
@@ -182,6 +253,34 @@ mod tests {
             check_frozen(&root, &files),
             ["crates/backend/migrations/0001_a.sql changed after it was frozen"]
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn expired_backfill_headers_are_reported() {
+        let root =
+            std::env::temp_dir().join(format!("corro-xtask-backfill-{}", std::process::id()));
+        let dir = root.join("crates").join("backend").join("migrations");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("0001_bf.sql"),
+            "-- corro:backfill expires=0.1.0\nSELECT 1;\n",
+        )
+        .unwrap();
+        let files = migration_files(&root).unwrap();
+        assert!(check_backfills(&root, &files, "0.1.0").is_empty());
+        assert_eq!(
+            check_backfills(&root, &files, "0.2.0"),
+            [
+                "crates/backend/migrations/0001_bf.sql backfill expired at 0.1.0 (workspace is 0.2.0)"
+            ]
+        );
+        fs::write(
+            dir.join("0001_bf.sql"),
+            "-- corro:backfill expires=not-a-version\nSELECT 1;\n",
+        )
+        .unwrap();
+        assert_eq!(check_backfills(&root, &files, "0.1.0").len(), 1);
         fs::remove_dir_all(&root).unwrap();
     }
 }

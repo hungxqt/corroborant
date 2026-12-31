@@ -750,3 +750,351 @@ async fn stored_json_that_is_not_canonical_is_an_integrity_error() {
         "{stored:?}"
     );
 }
+
+#[tokio::test]
+async fn claim_does_not_drop_kinds_past_the_third() {
+    // F10: passing 4 entries including duplicates must still claim the 4th kind.
+    use corro_store::{JobKind, JobSpec, WorkQueue, WorkerId};
+    let f = fixture().await;
+    let key = json!({"k": "purge-1"});
+    let key_jcs = String::from_utf8(corro_model::to_canonical_value_bytes(&key).unwrap()).unwrap();
+    let job_id = corro_model::JobId::derive(&json!({
+        "boundary": f.boundary,
+        "kind": "purge",
+        "idempotency_key": key,
+    }))
+    .unwrap();
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::EnqueueJob(JobSpec {
+                id: job_id.clone(),
+                kind: JobKind::Purge,
+                idempotency_key: key_jcs,
+                payload_jcs: "{}".into(),
+                not_before: at_seconds(1),
+            })),
+            audit(&f, "job.enqueue"),
+        )
+        .await
+        .unwrap();
+    let claimed = f
+        .store
+        .claim(
+            &WorkerId("w1".into()),
+            &[JobKind::Scan, JobKind::Scan, JobKind::Scan, JobKind::Purge],
+            60,
+            at_seconds(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claimed.map(|j| j.id), Some(job_id));
+}
+
+#[tokio::test]
+async fn checkpoint_requires_matching_evidence_link() {
+    // F13: PutEvidenceCheckpoint must reject missing or mismatched evidence_link.
+    use corro_model::EvidenceDraft;
+    let f = fixture().await;
+    let engagement = EngagementId::derive(&json!({"boundary": f.boundary, "slug": "cp"})).unwrap();
+    let cp_missing = corro_store::EvidenceCheckpoint {
+        engagement: engagement.clone(),
+        seq: 1,
+        link_hash: sha256(b"nope"),
+        signer_fp: "ed25519:test".into(),
+        signature: vec![0; 64],
+        created_at: at_seconds(5),
+    };
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::PutEngagement {
+                record: EngagementRecord {
+                    id: engagement.clone(),
+                    slug: "cp".into(),
+                    status: EngagementStatus::Active,
+                    version: 0,
+                    policy_jcs: "{}".into(),
+                    policy_sha256: sha256(b"{}"),
+                    created_at: at_seconds(1),
+                    archived_at: None,
+                },
+                expected_version: None,
+            }),
+            audit(&f, "engagement.create"),
+        )
+        .await
+        .unwrap();
+    let missing = f
+        .store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::PutEvidenceCheckpoint(cp_missing)),
+            audit(&f, "evidence.checkpoint"),
+        )
+        .await;
+    assert!(
+        matches!(missing, Err(StoreError::Integrity(_))),
+        "{missing:?}"
+    );
+    let link = corro_model::EvidenceLink::build(
+        &f.boundary,
+        &engagement,
+        None,
+        EvidenceDraft {
+            content_sha256: sha256(b"hello"),
+            content_blake3: corro_model::Blake3Digest::from_bytes(
+                *blake3::hash(b"hello").as_bytes(),
+            ),
+            content_type: "text/plain".into(),
+            size: 5,
+            captured_at: at_seconds(2),
+            producer: "test".into(),
+            retention_class: RetentionClass::Custody,
+            idempotency_key: "k1".into(),
+        },
+    )
+    .unwrap();
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::AppendEvidence {
+                expected_head: None,
+                link: link.clone(),
+            }),
+            audit(&f, "evidence.seal"),
+        )
+        .await
+        .unwrap();
+    let mismatched = f
+        .store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::PutEvidenceCheckpoint(
+                corro_store::EvidenceCheckpoint {
+                    engagement: engagement.clone(),
+                    seq: 1,
+                    link_hash: sha256(b"wrong"),
+                    signer_fp: "ed25519:test".into(),
+                    signature: vec![0; 64],
+                    created_at: at_seconds(6),
+                },
+            )),
+            audit(&f, "evidence.checkpoint"),
+        )
+        .await;
+    assert!(
+        matches!(mismatched, Err(StoreError::Integrity(_))),
+        "{mismatched:?}"
+    );
+    // Matching link hash succeeds.
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::PutEvidenceCheckpoint(
+                corro_store::EvidenceCheckpoint {
+                    engagement,
+                    seq: 1,
+                    link_hash: link.link_hash,
+                    signer_fp: "ed25519:test".into(),
+                    signature: vec![0; 64],
+                    created_at: at_seconds(7),
+                },
+            )),
+            audit(&f, "evidence.checkpoint"),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn derived_ids_and_job_payload_conflicts_are_enforced() {
+    // F14: bad derived ids return Integrity; same job id with different payload returns Conflict.
+    use corro_store::{JobKind, JobSpec};
+    let f = fixture().await;
+    let bad_eng = f
+        .store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::PutEngagement {
+                record: EngagementRecord {
+                    id: EngagementId::derive(&json!({"boundary": f.boundary, "slug": "other"}))
+                        .unwrap(),
+                    slug: "actual".into(),
+                    status: EngagementStatus::Draft,
+                    version: 0,
+                    policy_jcs: "{}".into(),
+                    policy_sha256: sha256(b"{}"),
+                    created_at: at_seconds(1),
+                    archived_at: None,
+                },
+                expected_version: None,
+            }),
+            audit(&f, "engagement.create"),
+        )
+        .await;
+    assert!(
+        matches!(bad_eng, Err(StoreError::Integrity(_))),
+        "{bad_eng:?}"
+    );
+
+    let key = json!({"k": "job-1"});
+    let key_jcs = String::from_utf8(corro_model::to_canonical_value_bytes(&key).unwrap()).unwrap();
+    let job_id = corro_model::JobId::derive(&json!({
+        "boundary": f.boundary,
+        "kind": "scan",
+        "idempotency_key": key,
+    }))
+    .unwrap();
+    let spec_a = JobSpec {
+        id: job_id.clone(),
+        kind: JobKind::Scan,
+        idempotency_key: key_jcs.clone(),
+        payload_jcs: r#"{"a":1}"#.into(),
+        not_before: at_seconds(1),
+    };
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::EnqueueJob(spec_a.clone())),
+            audit(&f, "job.enqueue"),
+        )
+        .await
+        .unwrap();
+    // Re-enqueuing the identical job is idempotent.
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::EnqueueJob(spec_a)),
+            audit(&f, "job.enqueue"),
+        )
+        .await
+        .unwrap();
+    // Same id and key with a different payload must return Conflict.
+    let conflict = f
+        .store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new().with(Write::EnqueueJob(JobSpec {
+                id: job_id,
+                kind: JobKind::Scan,
+                idempotency_key: key_jcs,
+                payload_jcs: r#"{"a":2}"#.into(),
+                not_before: at_seconds(1),
+            })),
+            audit(&f, "job.enqueue"),
+        )
+        .await;
+    assert!(
+        matches!(conflict, Err(StoreError::Conflict { .. })),
+        "{conflict:?}"
+    );
+}
+
+#[tokio::test]
+async fn append_audit_redacts_sensitive_detail_keys_before_hashing() {
+    // F15: even when callers bypass AuditBuilder, AuditLink::build redacts sensitive keys.
+    let f = fixture().await;
+    let draft = audit(&f, "raw.audit").with_details(json!({
+        "token": "secret-x",
+        "nested": {"pwd": "pw", "safe": 1},
+        "authz_policy": "corro.authz",
+    }));
+    let receipt = f.store.append_audit(&f.boundary, draft).await.unwrap();
+    let stored = f
+        .store
+        .audit_links(&f.boundary, receipt.audit_seq, 1)
+        .await
+        .unwrap();
+    let link = &stored[0];
+    assert_eq!(link.details["token"], "[redacted]");
+    assert_eq!(link.details["nested"]["pwd"], "[redacted]");
+    assert_eq!(link.details["nested"]["safe"], 1);
+    assert_eq!(link.details["authz_policy"], "corro.authz");
+    assert_eq!(link.compute_hash().unwrap(), link.link_hash);
+}
+
+#[tokio::test]
+async fn backend_audit_insert_failure_rolls_back_domain_writes() {
+    // F21: inject a SQLite trigger failure on audit_link INSERT and verify rollback.
+    use corro_store_sqlite::Migration;
+    static TEST_MIGRATIONS: &[Migration] = &[
+        Migration {
+            version: 1,
+            name: "p0",
+            sql: corro_store_sqlite::MIGRATIONS[0].sql,
+        },
+        Migration {
+            version: 2,
+            name: "test_audit_fail",
+            sql: "CREATE TRIGGER fail_audit BEFORE INSERT ON audit_link \
+                  WHEN NEW.action = 'fail' \
+                  BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END;",
+        },
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open_with(
+        &dir.path().join("store.sqlite"),
+        &corro_store_sqlite::SqliteSettings::default(),
+        TEST_MIGRATIONS,
+        at_seconds(0),
+    )
+    .await
+    .unwrap();
+    let boundary = BoundaryId::derive(&json!({"install_key": "audit-fail"})).unwrap();
+    let actor = PrincipalId::derive(&json!({"boundary": boundary, "kind": "human"})).unwrap();
+    store
+        .commit(
+            &boundary,
+            UnitOfWork::new().with(Write::PutBoundary(BoundaryRecord {
+                id: boundary.clone(),
+                kind: "local".into(),
+                install_key_fp: "fp".into(),
+                created_at: at_seconds(0),
+            })),
+            AuditDraft::new(
+                actor.clone(),
+                "boundary.init",
+                boundary.as_str(),
+                AuditOutcome::Recorded,
+                at_seconds(0),
+            ),
+        )
+        .await
+        .unwrap();
+    let eng_id =
+        EngagementId::derive(&json!({"boundary": boundary, "slug": "rolled-back"})).unwrap();
+    let failed = store
+        .commit(
+            &boundary,
+            UnitOfWork::new().with(Write::PutEngagement {
+                record: EngagementRecord {
+                    id: eng_id.clone(),
+                    slug: "rolled-back".into(),
+                    status: EngagementStatus::Draft,
+                    version: 0,
+                    policy_jcs: "{}".into(),
+                    policy_sha256: sha256(b"{}"),
+                    created_at: at_seconds(1),
+                    archived_at: None,
+                },
+                expected_version: None,
+            }),
+            AuditDraft::new(
+                actor,
+                "fail",
+                eng_id.as_str(),
+                AuditOutcome::Recorded,
+                at_seconds(1),
+            ),
+        )
+        .await;
+    assert!(failed.is_err(), "expected trigger failure, got {failed:?}");
+    assert!(
+        store
+            .get_engagement(&boundary, &eng_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

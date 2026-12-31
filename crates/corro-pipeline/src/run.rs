@@ -421,9 +421,8 @@ where
             }
         };
 
-    // Derive ScanRunId and insert running scan_run (insert-only, F5).
+    // Derive ScanRunId and insert running scan_run (insert-only, F5; plan §3.2).
     let scan_run_id = match ScanRunId::derive(&json!({
-        "boundary": boundary,
         "engagement": payload.engagement,
         "ordinal": payload.ordinal,
     })) {

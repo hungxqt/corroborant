@@ -37,6 +37,7 @@ pub const CASES: &[&str] = &[
     "kev-replace-records-removals",
     "newest-revisions-per-source",
     "job-claim-lease-fencing",
+    "concurrent-job-claim",
     "stale-fencing-token-rejected",
     "boundary-isolation",
     "deterministic-read-order",
@@ -64,6 +65,7 @@ pub async fn run_case<S: Store + WorkQueue>(store: &S, case: &str) -> CaseResult
         "kev-replace-records-removals" => kev_replace_records_removals(store).await,
         "newest-revisions-per-source" => newest_revisions_per_source(store).await,
         "job-claim-lease-fencing" => job_claim_lease_fencing(store).await,
+        "concurrent-job-claim" => concurrent_job_claim(store).await,
         "stale-fencing-token-rejected" => stale_fencing_token_rejected(store).await,
         "boundary-isolation" => boundary_isolation(store).await,
         "deterministic-read-order" => deterministic_read_order(store).await,
@@ -1269,10 +1271,15 @@ async fn newest_revisions_per_source<S: Store>(store: &S) -> CaseResult {
 }
 
 fn job_spec(boundary: &BoundaryId, key: &str, not_before: UtcTimestamp) -> Result<JobSpec, String> {
+    let key_value = json!({"key": key});
     let idempotency_key = format!("{{\"key\":\"{key}\"}}");
     Ok(JobSpec {
-        id: JobId::derive(&json!({"boundary": boundary, "kind": "scan", "idempotency_key": key}))
-            .map_err(show)?,
+        id: JobId::derive(&json!({
+            "boundary": boundary,
+            "kind": "scan",
+            "idempotency_key": key_value,
+        }))
+        .map_err(show)?,
         kind: JobKind::Scan,
         idempotency_key,
         payload_jcs: "{}".to_owned(),
@@ -1442,6 +1449,32 @@ async fn stale_fencing_token_rejected<S: Store + WorkQueue>(store: &S) -> CaseRe
     Ok(())
 }
 
+/// F11: 16 workers race to claim a single queued job; exactly one succeeds with token 1.
+async fn concurrent_job_claim<S: Store + WorkQueue>(store: &S) -> CaseResult {
+    let b = setup(store, "concurrent-claim").await?;
+    let spec = job_spec(&b, "race-1", at(10))?;
+    enqueue(store, &b, &spec).await?;
+    let mut racers = Vec::with_capacity(CONTENDERS);
+    for index in 0..CONTENDERS {
+        let worker = WorkerId(format!("worker-{index}"));
+        racers.push(async move { store.claim(&worker, &[JobKind::Scan], 60, at(10)).await });
+    }
+    let results = join_all(racers).await;
+    let mut winners = Vec::new();
+    for result in results {
+        match result {
+            Ok(Some(job)) => winners.push(job),
+            Ok(None) => {}
+            Err(other) => return Err(show(other)),
+        }
+    }
+    ensure!(
+        winners.len() == 1 && winners[0].fencing_token == 1 && winners[0].id == spec.id,
+        "concurrent claim produced winners: {winners:?}"
+    );
+    Ok(())
+}
+
 async fn boundary_isolation<S: Store>(store: &S) -> CaseResult {
     let a = setup(store, "isolation-a").await?;
     let b = setup(store, "isolation-b").await?;
@@ -1504,6 +1537,22 @@ async fn boundary_isolation<S: Store>(store: &S) -> CaseResult {
     ensure!(
         matches!(foreign, Err(StoreError::NotFound(_))),
         "B changed A's engagement: {foreign:?}"
+    );
+    // F12: appending evidence in B for A's engagement is rejected by the composite FK.
+    let cross_evidence = evidence_write(&b, &in_a, None, "cross-boundary")?;
+    let cross = store
+        .commit(
+            &b,
+            UnitOfWork::new().with(cross_evidence),
+            audit(&b, "evidence.seal", 10)?,
+        )
+        .await;
+    ensure!(
+        matches!(
+            cross,
+            Err(StoreError::Rejected(_) | StoreError::NotFound(_))
+        ),
+        "B appended evidence to A's engagement: {cross:?}"
     );
     Ok(())
 }

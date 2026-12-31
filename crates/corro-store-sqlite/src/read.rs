@@ -802,16 +802,19 @@ pub(crate) async fn ranking(
     boundary: &BoundaryId,
     scan_run: &ScanRunId,
 ) -> StoreResult<Option<RankingRecord>> {
+    // F20: read head and items from one snapshot.
+    let mut tx = pool.begin().await.map_err(db_error)?;
     let Some(head) = sqlx::query(
         "SELECT scan_run_id, policy_id, policy_version, policy_sha256, ordering_coverage_jcs \
          FROM ranking_run WHERE boundary_id = ? AND scan_run_id = ?",
     )
     .bind(boundary.as_str())
     .bind(scan_run.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_error)?
     else {
+        tx.commit().await.map_err(db_error)?;
         return Ok(None);
     };
     let rows = sqlx::query(
@@ -820,9 +823,10 @@ pub(crate) async fn ranking(
     )
     .bind(boundary.as_str())
     .bind(scan_run.as_str())
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
     let items = rows
         .iter()
         .map(|row| {
@@ -931,16 +935,29 @@ pub(crate) async fn advisory_revisions(
     boundary: &BoundaryId,
     advisory_id: &str,
 ) -> StoreResult<Vec<AdvisoryRevisionRecord>> {
+    // F20: read revisions, advisory-wide alias union, and affected rows from one snapshot.
+    let mut tx = pool.begin().await.map_err(db_error)?;
     let rows = sqlx::query(
         "SELECT advisory_id, modified, source_id, doc_sha256, doc_jcs, sync_run_id \
          FROM advisory_revision WHERE boundary_id = ? AND advisory_id = ? ORDER BY modified",
     )
     .bind(boundary.as_str())
     .bind(advisory_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db_error)?;
-    let aliases = advisory_aliases(pool, boundary, advisory_id).await?;
+    let alias_rows = sqlx::query(
+        "SELECT alias FROM advisory_alias WHERE boundary_id = ? AND advisory_id = ? ORDER BY alias",
+    )
+    .bind(boundary.as_str())
+    .bind(advisory_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let aliases: Vec<String> = alias_rows
+        .iter()
+        .map(|row| codec::text(row, "alias"))
+        .collect::<StoreResult<_>>()?;
     let mut revisions = Vec::with_capacity(rows.len());
     for row in &rows {
         let doc_sha256 = codec::digest(row, "doc_sha256")?;
@@ -952,7 +969,7 @@ pub(crate) async fn advisory_revisions(
         .bind(boundary.as_str())
         .bind(advisory_id)
         .bind(doc_sha256.to_string())
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db_error)?;
         revisions.push(AdvisoryRevisionRecord {
@@ -969,6 +986,7 @@ pub(crate) async fn advisory_revisions(
             aliases: aliases.clone(),
         });
     }
+    tx.commit().await.map_err(db_error)?;
     Ok(revisions)
 }
 
@@ -1184,7 +1202,19 @@ pub(crate) async fn catalogue_status(
     pool: &SqlitePool,
     boundary: &BoundaryId,
 ) -> StoreResult<Vec<SourceStatus>> {
-    let sources = advisory_sources(pool, boundary).await?;
+    // F20: read sources and each latest sync run from one snapshot.
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let source_rows = sqlx::query(
+        "SELECT id, kind, ecosystem, state FROM advisory_source WHERE boundary_id = ? ORDER BY id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let sources: Vec<AdvisorySourceRecord> = source_rows
+        .iter()
+        .map(source_row)
+        .collect::<StoreResult<_>>()?;
     let mut statuses = Vec::with_capacity(sources.len());
     for source in sources {
         let row = sqlx::query(concat!(
@@ -1195,7 +1225,7 @@ pub(crate) async fn catalogue_status(
         ))
         .bind(boundary.as_str())
         .bind(source.id.as_str())
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_error)?;
         statuses.push(SourceStatus {
@@ -1203,6 +1233,7 @@ pub(crate) async fn catalogue_status(
             source,
         });
     }
+    tx.commit().await.map_err(db_error)?;
     Ok(statuses)
 }
 

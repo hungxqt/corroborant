@@ -230,7 +230,9 @@ CREATE TABLE finding (
     version         INTEGER NOT NULL CHECK (version >= 1),
     PRIMARY KEY (boundary_id, id),
     UNIQUE (boundary_id, engagement_id, dedup_key),
-    FOREIGN KEY (boundary_id, engagement_id) REFERENCES engagement (boundary_id, id)
+    FOREIGN KEY (boundary_id, engagement_id) REFERENCES engagement (boundary_id, id),
+    FOREIGN KEY (boundary_id, first_seen_run) REFERENCES scan_run (boundary_id, id),
+    FOREIGN KEY (boundary_id, last_seen_run) REFERENCES scan_run (boundary_id, id)
 ) STRICT;
 
 CREATE TABLE ranking_run (
@@ -253,7 +255,8 @@ CREATE TABLE ranking (
     explanation_jcs  TEXT NOT NULL,
     PRIMARY KEY (boundary_id, scan_run_id, finding_id),
     UNIQUE (boundary_id, scan_run_id, position),
-    FOREIGN KEY (boundary_id, scan_run_id) REFERENCES ranking_run (boundary_id, scan_run_id)
+    FOREIGN KEY (boundary_id, scan_run_id) REFERENCES ranking_run (boundary_id, scan_run_id),
+    FOREIGN KEY (boundary_id, finding_id) REFERENCES finding (boundary_id, id)
 ) STRICT;
 
 CREATE TABLE blob (
@@ -286,7 +289,8 @@ CREATE TABLE evidence_link (
     idempotency_key  TEXT NOT NULL,
     link_hash        TEXT NOT NULL,
     PRIMARY KEY (boundary_id, engagement_id, seq),
-    UNIQUE (boundary_id, engagement_id, idempotency_key)
+    UNIQUE (boundary_id, engagement_id, idempotency_key),
+    FOREIGN KEY (boundary_id, engagement_id) REFERENCES engagement (boundary_id, id)
 ) STRICT;
 
 CREATE INDEX evidence_link_by_content ON evidence_link (boundary_id, content_blake3);
@@ -299,7 +303,8 @@ CREATE TABLE evidence_checkpoint (
     signer_fp      TEXT NOT NULL,
     signature      BLOB NOT NULL,
     created_at     TEXT NOT NULL,
-    PRIMARY KEY (boundary_id, engagement_id, seq)
+    PRIMARY KEY (boundary_id, engagement_id, seq),
+    FOREIGN KEY (boundary_id, engagement_id) REFERENCES engagement (boundary_id, id)
 ) STRICT;
 
 CREATE TABLE audit_link (

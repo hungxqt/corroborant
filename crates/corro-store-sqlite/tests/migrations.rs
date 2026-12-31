@@ -122,6 +122,43 @@ async fn missing_migrations_are_applied_forward() {
 
 #[test]
 fn the_migration_budget_holds() {
-    // arch/layering.toml: [budget] migrations_per_backend = 12 (R-19).
-    assert!(MIGRATIONS.len() <= 12);
+    // Read [budget] migrations_per_backend from arch/layering.toml (R-19, F21).
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../arch/layering.toml");
+    let text = std::fs::read_to_string(path).unwrap();
+    let budget: usize = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("migrations_per_backend = "))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        MIGRATIONS.len() <= budget,
+        "{} migrations exceed budget {budget}",
+        MIGRATIONS.len()
+    );
+}
+
+#[test]
+fn embedded_migrations_match_directory_files() {
+    // F22: ensure no SQL migration file drifts from MIGRATIONS.
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"));
+    let mut disk = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) == Some("sql") {
+            let file_name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let stem = file_name.strip_suffix(".sql").unwrap();
+            let (ver, name) = stem.split_once('_').unwrap();
+            let version: u32 = ver.parse().unwrap();
+            let sql = std::fs::read_to_string(&path).unwrap();
+            disk.push((version, name.to_owned(), sql));
+        }
+    }
+    disk.sort_by_key(|(v, _, _)| *v);
+    let embedded: Vec<(u32, String, String)> = MIGRATIONS
+        .iter()
+        .map(|m| (m.version, m.name.to_owned(), m.sql.to_owned()))
+        .collect();
+    assert_eq!(embedded, disk);
 }

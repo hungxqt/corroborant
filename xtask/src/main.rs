@@ -145,6 +145,12 @@ fn layering() -> ExitCode {
     ) {
         (Ok(files), Ok(budget)) => {
             problems.extend(xtask::migrations::check_budget(&files, budget));
+            match xtask::migrations::workspace_version(&root) {
+                Ok(version) => {
+                    problems.extend(xtask::migrations::check_backfills(&root, &files, &version));
+                }
+                Err(error) => problems.push(error),
+            }
         }
         (Err(error), _) | (_, Err(error)) => problems.push(error),
     }
