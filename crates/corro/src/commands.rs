@@ -28,9 +28,10 @@ use crate::cli::{
 };
 use crate::context::{
     INSTALL_KEY_FILE, KEYS_DIR, OPERATOR_KEY_FILE, STORE_FILE, TMP_DIR, build_runtime,
-    check_retention, kernel_error, load_anchor, load_config, load_identity, now_utc, open_store,
-    refused, resolve_data_dir, resolve_engagement, resolve_profile, resolve_report_format,
-    resolve_run, threshold_to_severity, verify_evidence_or_exit6, warn_missing_catalogues,
+    check_retention, check_retention_floors_only, kernel_error, load_anchor, load_config,
+    load_identity, now_utc, open_store, refused, resolve_data_dir, resolve_engagement,
+    resolve_profile, resolve_report_format, resolve_run, threshold_to_severity,
+    verify_evidence_or_exit6, warn_missing_catalogues,
     write_current_engagement, write_output,
 };
 use crate::exit::Exit;
@@ -720,7 +721,7 @@ async fn run_scan_pipeline(
     path: PathBuf,
     now: corro_model::UtcTimestamp,
 ) -> Result<corro_pipeline::ScanResult, Exit> {
-    check_retention(config)?;
+    let retention = check_retention(config, store, &identity.boundary, now).await?;
     let (analyzer, probe) = match load_analyzer_and_probe(config, data_dir) {
         Ok(pair) => pair,
         Err((refusal, detail)) => {
@@ -774,7 +775,22 @@ async fn run_scan_pipeline(
         return Err(Exit::Runtime);
     };
     match report.outcome {
-        ScanOutcome::Completed(result) => Ok(result),
+        ScanOutcome::Completed(result) => {
+            let log_dir = data_dir.join("logs");
+            if let Err(error) = corro_config::run_retention(
+                store,
+                &identity.boundary,
+                identity.actor(),
+                &retention,
+                Some(&log_dir),
+                now,
+            )
+            .await
+            {
+                eprintln!("warning: post-scan retention purge deferred: {error}");
+            }
+            Ok(result)
+        }
         ScanOutcome::Refused(refusal) => Err(refused(refusal.code())),
         ScanOutcome::Failed(message) => {
             eprintln!("error: scan failed: {message}");
@@ -1612,34 +1628,168 @@ async fn cmd_retention(config: &corro_config::Config, cmd: RetentionCommand) -> 
             Exit::Success
         }
         RetentionCommand::Run => {
-            eprintln!(
-                "error: `retention run` is not available in this build yet (awaiting M8.3 purge job)"
-            );
-            Exit::Runtime
+            let now = match now_utc() {
+                Ok(now) => now,
+                Err(exit) => return exit,
+            };
+            let data_dir = match resolve_data_dir(config, None) {
+                Ok(dir) => dir,
+                Err(exit) => return exit,
+            };
+            let store = match open_store(&data_dir, false, now).await {
+                Ok(store) => store,
+                Err(exit) => return exit,
+            };
+            let identity = match load_identity(&store, &data_dir, now).await {
+                Ok(identity) => identity,
+                Err(exit) => return exit,
+            };
+            if let Err(refusal) = identity
+                .authorizer
+                .decide_operation_audited(
+                    &store,
+                    &identity.authenticated,
+                    Operation::RetentionRun,
+                    &ResourceRef {
+                        boundary: identity.boundary.clone(),
+                    },
+                    now,
+                )
+                .await
+            {
+                return refused(refusal.code());
+            }
+            let retention = match check_retention(config, &store, &identity.boundary, now).await {
+                Ok(retention) => retention,
+                Err(exit) => return exit,
+            };
+            let log_dir = data_dir.join("logs");
+            match corro_config::run_retention(
+                &store,
+                &identity.boundary,
+                identity.actor(),
+                &retention,
+                Some(&log_dir),
+                now,
+            )
+            .await
+            {
+                Ok(report) => {
+                    println!(
+                        "purged_blobs: {}\npurged_logs: {}\nskipped_held: {}\nskipped_protected: {}\ndeferred_checker_error: {}",
+                        report.purged_blobs,
+                        report.purged_logs,
+                        report.skipped_held,
+                        report.skipped_protected,
+                        report.deferred_checker_error,
+                    );
+                    Exit::Success
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    Exit::Runtime
+                }
+            }
         }
-        RetentionCommand::LoadPolicy { .. } => {
-            eprintln!(
-                "error: `retention load-policy` is not available in this build yet (awaiting M8.1/M8.2 retention policy validator)"
-            );
-            Exit::Runtime
+        RetentionCommand::LoadPolicy { file } => {
+            let now = match now_utc() {
+                Ok(now) => now,
+                Err(exit) => return exit,
+            };
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("error: cannot read {}: {error}", file.display());
+                    return Exit::Usage;
+                }
+            };
+            let data_dir = match resolve_data_dir(config, None) {
+                Ok(dir) => dir,
+                Err(exit) => return exit,
+            };
+            let store = match open_store(&data_dir, false, now).await {
+                Ok(store) => store,
+                Err(exit) => return exit,
+            };
+            let identity = match load_identity(&store, &data_dir, now).await {
+                Ok(identity) => identity,
+                Err(exit) => return exit,
+            };
+            if let Err(refusal) = identity
+                .authorizer
+                .decide_operation_audited(
+                    &store,
+                    &identity.authenticated,
+                    Operation::RetentionLoadPolicy,
+                    &ResourceRef {
+                        boundary: identity.boundary.clone(),
+                    },
+                    now,
+                )
+                .await
+            {
+                return refused(refusal.code());
+            }
+            match corro_config::load_retention_policy(
+                &store,
+                &identity.boundary,
+                identity.actor(),
+                &bytes,
+                now,
+            )
+            .await
+            {
+                Ok(record) => {
+                    println!(
+                        "id: {}\nsha256: {}\napproved_by: {}",
+                        record.id, record.sha256, record.approved_by
+                    );
+                    Exit::Success
+                }
+                Err(corro_config::PolicyLoadError::Store(error)) => {
+                    eprintln!("error: {error}");
+                    Exit::Runtime
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    Exit::Usage
+                }
+            }
         }
     }
 }
 
 async fn cmd_config_check(config: &corro_config::Config, quiet: bool) -> Exit {
-    // Open the store if it already exists so newer schemas are caught as exit 2.
-    if let Ok(data_dir) = resolve_data_dir(config, None)
+    // Open the store if it already exists so newer schemas are caught as exit 2
+    // and stored signed retention policies are checked (M8.1).
+    let approved = if let Ok(data_dir) = resolve_data_dir(config, None)
         && data_dir.join(STORE_FILE).exists()
     {
         let now = match now_utc() {
             Ok(now) => now,
             Err(exit) => return exit,
         };
-        if let Err(exit) = open_store(&data_dir, false, now).await {
-            return exit;
+        let store = match open_store(&data_dir, false, now).await {
+            Ok(store) => store,
+            Err(exit) => return exit,
+        };
+        match store.list_boundaries().await {
+            Ok(boundaries) => {
+                if let Some(boundary) = boundaries.first() {
+                    check_retention(config, &store, &boundary.id, now).await
+                } else {
+                    check_retention_floors_only(config)
+                }
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                return Exit::Runtime;
+            }
         }
-    }
-    if let Err(exit) = check_retention(config) {
+    } else {
+        check_retention_floors_only(config)
+    };
+    if let Err(exit) = approved {
         return exit;
     }
     if !quiet {

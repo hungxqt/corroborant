@@ -179,16 +179,28 @@ pub async fn load_identity(
     })
 }
 
-/// Verifies retention shortenings against the signed policy (fail-closed until M8.1 lands).
-pub fn check_retention(config: &Config) -> Result<(), Exit> {
-    config
-        .retention
-        .approve(|_shortening| false)
-        .map(|_| ())
+/// Validates configured retention durations against class floors and any valid
+/// signed retention policy stored in `boundary` (M8.1).
+pub async fn check_retention(
+    config: &Config,
+    store: &SqliteStore,
+    boundary: &BoundaryId,
+    now: UtcTimestamp,
+) -> Result<corro_config::Retention, Exit> {
+    corro_config::approve_retention(&config.retention, store, boundary, now)
+        .await
         .map_err(|error| {
             eprintln!("error: {error}");
             Exit::Usage
         })
+}
+
+/// Validates retention when no store boundary exists yet (no shortening may pass).
+pub fn check_retention_floors_only(config: &Config) -> Result<corro_config::Retention, Exit> {
+    config.retention.approve(|_| false).map_err(|error| {
+        eprintln!("error: {error}");
+        Exit::Usage
+    })
 }
 
 /// Reads the current engagement identifier from the data directory.

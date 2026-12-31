@@ -248,7 +248,7 @@ fn full_cli_onboarding_exports_warnings_and_exit_codes_0_to_6() {
         Some(2)
     );
 
-    // Exit 1: uninitialised store runtime error & retention run stub.
+    // Exit 1: uninitialised store runtime error & retention run on missing store.
     assert_eq!(
         run_corro(&["--config", cfg_s, "engagement", "list"])
             .status
@@ -552,4 +552,93 @@ fn newer_database_schema_exits_with_code_2() {
     let out = run_corro(&["--config", cfg.to_str().unwrap(), "config", "check"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("newer"));
+}
+
+#[test]
+fn retention_policy_load_authorises_shortened_config_and_run_is_idempotent() {
+    use corro_config::{RetentionRule, SignedRetentionPolicy};
+    use corro_model::{CanonDuration, RetentionClass};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let cfg_default = write_config(tmp.path(), "default.toml", &data_dir, "");
+    let cfg_short = write_config(
+        tmp.path(),
+        "short.toml",
+        &data_dir,
+        "[retention]\nraw_output = \"P7D\"\n",
+    );
+
+    // Init store + operator key (enrolled with Administrator role).
+    let init = run_corro(&[
+        "--config",
+        cfg_default.to_str().unwrap(),
+        "init",
+        "--non-interactive",
+        "--accept-aup",
+        "1",
+    ]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Shortening without a signed policy fails config check with exit 2.
+    let refused = run_corro(&["--config", cfg_short.to_str().unwrap(), "config", "check"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+
+    // Unsigned / bogus policy file fails with exit 2.
+    let bad_policy = tmp.path().join("bad-policy.json");
+    fs::write(&bad_policy, b"{}").unwrap();
+    let bad_load = run_corro(&[
+        "--config",
+        cfg_default.to_str().unwrap(),
+        "retention",
+        "load-policy",
+        bad_policy.to_str().unwrap(),
+    ]);
+    assert_eq!(bad_load.status.code(), Some(2), "{}", stderr(&bad_load));
+
+    // Sign a valid retention policy with the enrolled Administrator operator key.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let boundary = rt.block_on(async {
+        let store = SqliteStore::open(&data_dir.join("corro.db"), SystemClock.now().unwrap())
+            .await
+            .unwrap();
+        let b = store.list_boundaries().await.unwrap()[0].id.clone();
+        store.close().await;
+        b
+    });
+    let key = OperatorKey::load(&data_dir.join("keys").join("operator.key")).unwrap();
+    let now = SystemClock.now().unwrap();
+    let policy = SignedRetentionPolicy::sign(
+        boundary,
+        vec![RetentionRule {
+            class: RetentionClass::RawOutput,
+            duration: CanonDuration::from_days(7),
+            reason: "short-lived CI runner disk".to_owned(),
+        }],
+        now,
+        None,
+        &key,
+    )
+    .unwrap();
+    let policy_path = tmp.path().join("policy.json");
+    fs::write(&policy_path, policy.to_canonical_bytes().unwrap()).unwrap();
+
+    // Load policy and verify config check now passes with exit 0.
+    let loaded = run_corro(&[
+        "--config",
+        cfg_default.to_str().unwrap(),
+        "retention",
+        "load-policy",
+        policy_path.to_str().unwrap(),
+    ]);
+    assert_eq!(loaded.status.code(), Some(0), "{}", stderr(&loaded));
+    assert!(stdout(&loaded).contains("approved_by:"));
+
+    let ok_cfg = run_corro(&["--config", cfg_short.to_str().unwrap(), "config", "check"]);
+    assert_eq!(ok_cfg.status.code(), Some(0), "{}", stderr(&ok_cfg));
+
+    // `retention run` runs cleanly and idempotently on an empty store.
+    let run_out = run_corro(&["--config", cfg_short.to_str().unwrap(), "retention", "run"]);
+    assert_eq!(run_out.status.code(), Some(0), "{}", stderr(&run_out));
+    assert!(stdout(&run_out).contains("purged_blobs: 0"));
 }
