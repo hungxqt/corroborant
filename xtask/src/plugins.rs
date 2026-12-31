@@ -35,6 +35,8 @@ pub const SIGNATURES_SCHEMA: &str = "corro.plugin-signatures/v1";
 pub const TRUSTED_KEYS_SCHEMA: &str = "corro.trusted-keys/v1";
 /// Hash domain of the signed manifest digest.
 pub const MANIFEST_DOMAIN: &str = "corro.plugin-manifest.v1";
+/// Hash domain of the signed default retention policy digest (decision 0002).
+pub const RETENTION_POLICY_DOMAIN: &str = "corro.retention-policy.v1";
 
 /// The fields of `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +111,8 @@ pub fn hex(bytes: &[u8]) -> String {
         })
 }
 
-fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+/// Lowercase or uppercase hex of exactly `N` bytes, surrounding whitespace ignored.
+pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let text = text.trim();
     if text.len() != N * 2 {
         return None;
@@ -260,8 +263,14 @@ pub struct Options {
 pub fn run(root: &Path, options: Options) -> Result<(), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target_dir = target_directory(&cargo, root)?;
+    fs::create_dir_all(&target_dir)
+        .map_err(|error| format!("cannot create {}: {error}", target_dir.display()))?;
+    let target_dir = crate::dist::plain_absolute(&target_dir)?;
 
-    let status = Command::new(&cargo)
+    // The component is built reproducibly, so a bundle signed offline from a local build
+    // matches the one the release workflow builds.
+    let mut build = Command::new(&cargo);
+    build
         .current_dir(root)
         .args([
             "build",
@@ -272,6 +281,17 @@ pub fn run(root: &Path, options: Options) -> Result<(), String> {
             "--release",
             "--locked",
         ])
+        .env_remove("RUSTFLAGS");
+    let home = crate::dist::cargo_home().and_then(|home| crate::dist::plain_absolute(&home).ok());
+    for (name, value) in crate::dist::reproducible_env(
+        &crate::dist::plain_absolute(root)?,
+        &target_dir,
+        home.as_deref(),
+        "wasm32-wasip2",
+    ) {
+        build.env(name, value);
+    }
+    let status = build
         .status()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     if !status.success() {
@@ -338,7 +358,8 @@ pub fn run(root: &Path, options: Options) -> Result<(), String> {
     Ok(())
 }
 
-fn target_directory(cargo: &std::ffi::OsStr, root: &Path) -> Result<PathBuf, String> {
+/// Cargo's target directory for the workspace at `root`.
+pub fn target_directory(cargo: &std::ffi::OsStr, root: &Path) -> Result<PathBuf, String> {
     let output = Command::new(cargo)
         .current_dir(root)
         .args(["metadata", "--format-version", "1", "--no-deps"])
@@ -420,6 +441,13 @@ fn dev_key(dir: &Path) -> Result<SigningKey, String> {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// Prints the framed SHA-256 digest of a file for offline ed25519 signing under `domain`.
+pub fn offline_digest(domain: &str, path: &Path) -> Result<String, String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    Ok(hex(&framed_sha256(domain, &bytes)))
 }
 
 /// Writes a secret readable by the owner only (on Unix; other systems keep their defaults).

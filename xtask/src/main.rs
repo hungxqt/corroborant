@@ -20,9 +20,15 @@ fn main() -> ExitCode {
                 dev_key: !flags.is_empty(),
             })
         }
+        ["dist", flags @ ..] => dist(flags),
+        ["repro-check", flags @ ..] => repro_check(flags),
+        ["retention-digest", path] => retention_digest(Path::new(path)),
         _ => {
             eprintln!("usage: cargo xtask <layering|migrations-frozen|lint-sources|schemas>");
             eprintln!("       cargo xtask build-plugins [--dev-key]");
+            eprintln!("       cargo xtask dist --target <triple> [--out <dir>] [--no-auditable]");
+            eprintln!("       cargo xtask repro-check --target <triple> [--no-auditable]");
+            eprintln!("       cargo xtask retention-digest <policy-file>");
             ExitCode::from(2)
         }
     }
@@ -54,6 +60,65 @@ fn root() -> PathBuf {
 fn build_plugins(options: xtask::plugins::Options) -> ExitCode {
     match xtask::plugins::run(&root(), options) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn dist(flags: &[&str]) -> ExitCode {
+    let options = match xtask::dist::Options::parse(flags) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    match xtask::dist::dist(&root(), &options) {
+        Ok(built) => {
+            println!("{}  {}", built.sha256, built.binary.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn repro_check(flags: &[&str]) -> ExitCode {
+    let options = match xtask::dist::Options::parse(flags) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    match xtask::dist::repro_check(&root(), &options) {
+        Ok(sha256) => {
+            println!(
+                "repro-check: {} reproducible (sha256:{sha256})",
+                options.target
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn retention_digest(path: &Path) -> ExitCode {
+    match xtask::plugins::offline_digest(xtask::plugins::RETENTION_POLICY_DOMAIN, path) {
+        Ok(digest) => {
+            println!(
+                "retention-digest: sign {} digest {digest} offline with the release key",
+                xtask::plugins::RETENTION_POLICY_DOMAIN
+            );
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(1)
