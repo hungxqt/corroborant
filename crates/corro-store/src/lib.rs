@@ -153,6 +153,21 @@ pub enum Write {
         /// Entries (upserted by CVE).
         entries: Vec<KevRecord>,
     },
+    /// Replaces the KEV set with catalogue `catalog_version`; the source must
+    /// be live and the version newer than every stored one (versions compare
+    /// as text: the feed writes `YYYY.MM.DD`), else [`StoreError::Rejected`].
+    /// Every entry must carry `catalog_version`. A listed CVE missing from
+    /// `entries` is marked removed in this version: [`Store::kev`] no longer
+    /// returns it, [`Store::kev_entries`] keeps it for history, and the
+    /// commit's audit details gain `kev_removed` (the removed CVE ids, sorted).
+    ReplaceKev {
+        /// Source.
+        source_id: String,
+        /// The new catalogue version.
+        catalog_version: String,
+        /// Every entry of the new catalogue.
+        entries: Vec<KevRecord>,
+    },
     /// Stores EPSS scores; the source must be live. A score never replaces
     /// one with a later score date.
     PutEpss {
@@ -549,12 +564,33 @@ pub trait Store: Send + Sync {
         advisory_id: &str,
     ) -> impl Future<Output = StoreResult<Vec<String>>> + Send;
 
-    /// The KEV entry of a CVE.
+    /// The KEV entry of a CVE, while the catalogue lists it.
     fn kev(
         &self,
         boundary: &BoundaryId,
         cve_id: &str,
     ) -> impl Future<Output = StoreResult<Option<KevRecord>>> + Send;
+
+    /// Every stored KEV row, listed or removed, by CVE id.
+    fn kev_entries(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<KevEntry>>> + Send;
+
+    /// The newest KEV catalogue version and EPSS score date stored.
+    fn catalogue_versions(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<CatalogueVersions>> + Send;
+
+    /// For every advisory with a revision imported from `source_id`, its
+    /// newest revision across all sources (the one INV-23 compares with), by
+    /// advisory id. Documents are not loaded.
+    fn newest_revisions(
+        &self,
+        boundary: &BoundaryId,
+        source_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<RevisionHead>>> + Send;
 
     /// The EPSS score of a CVE.
     fn epss(

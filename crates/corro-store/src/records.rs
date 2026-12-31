@@ -498,6 +498,36 @@ pub struct KevRecord {
     pub catalog_version: String,
 }
 
+/// A stored KEV row with its listing history: rows stay readable after the
+/// CVE leaves the catalogue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KevEntry {
+    /// The entry as last listed.
+    pub record: KevRecord,
+    /// The catalogue version that no longer lists the CVE; `None` while listed.
+    pub removed_in: Option<String>,
+}
+
+/// The newest stored revision of an advisory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionHead {
+    /// Advisory identifier.
+    pub advisory_id: String,
+    /// The revision's modification time.
+    pub modified: UtcTimestamp,
+    /// SHA-256 of the revision's document.
+    pub doc_sha256: Digest32,
+}
+
+/// The catalogue's own version of the KEV and EPSS data in the store.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogueVersions {
+    /// The newest KEV `catalogVersion` stored (including one that removed every entry).
+    pub kev_catalog_version: Option<String>,
+    /// The newest EPSS score date stored.
+    pub epss_score_date: Option<String>,
+}
+
 /// An EPSS score.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpssRecord {

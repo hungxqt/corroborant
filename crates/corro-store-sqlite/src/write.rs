@@ -1,6 +1,8 @@
 //! Write statements, applied inside the caller's transaction.
 
-use corro_model::{AuditLink, BoundaryId, EngagementStatus, EvidenceLink, SyncRunId, sha256};
+use corro_model::{
+    AuditDraft, AuditLink, BoundaryId, EngagementStatus, EvidenceLink, SyncRunId, sha256,
+};
 use corro_store::{
     AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, ScanStatus, StoreError,
     StoreResult, SyncRunRecord, Write,
@@ -16,6 +18,36 @@ pub(crate) struct UnitState {
     /// Sync runs created by this unit; revisions may name them even when the
     /// run is created already finished (INV-21).
     pub(crate) created_sync_runs: Vec<SyncRunId>,
+    /// CVEs that a `ReplaceKev` of this unit removed from the KEV catalogue.
+    pub(crate) kev_removed: Vec<String>,
+}
+
+impl UnitState {
+    /// Adds what the store itself must record to the unit's audit entry: the
+    /// CVEs removed from KEV (`kev_removed`).
+    pub(crate) fn annotate(&self, mut draft: AuditDraft) -> StoreResult<AuditDraft> {
+        if self.kev_removed.is_empty() {
+            return Ok(draft);
+        }
+        let mut removed = self.kev_removed.clone();
+        removed.sort();
+        removed.dedup();
+        let value = serde_json::Value::from(removed);
+        let Some(details) = draft.details.as_object_mut() else {
+            return Err(StoreError::Integrity(
+                "audit details must be a JSON object".into(),
+            ));
+        };
+        match details.get("kev_removed") {
+            Some(given) if *given != value => Err(StoreError::Integrity(
+                "audit details name other removed KEV entries than the store removed".into(),
+            )),
+            _ => {
+                details.insert("kev_removed".to_owned(), value);
+                Ok(draft)
+            }
+        }
+    }
 }
 
 fn rejected(detail: impl Into<String>) -> StoreError {
@@ -555,8 +587,11 @@ pub(crate) async fn apply(
                     "INSERT INTO kev_entry (boundary_id, cve_id, date_added, catalog_version, \
                      source_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT (boundary_id, cve_id) DO UPDATE \
                      SET date_added = excluded.date_added, \
-                     catalog_version = excluded.catalog_version, source_id = excluded.source_id \
-                     WHERE excluded.catalog_version >= kev_entry.catalog_version",
+                     catalog_version = excluded.catalog_version, source_id = excluded.source_id, \
+                     removed_in = NULL \
+                     WHERE excluded.catalog_version >= kev_entry.catalog_version \
+                     AND (kev_entry.removed_in IS NULL \
+                     OR excluded.catalog_version >= kev_entry.removed_in)",
                 )
                 .bind(b)
                 .bind(entry.cve_id.as_str())
@@ -568,6 +603,11 @@ pub(crate) async fn apply(
                 .map_err(db_error)?;
             }
         }
+        Write::ReplaceKev {
+            source_id,
+            catalog_version,
+            entries,
+        } => replace_kev(conn, boundary, unit, &source_id, &catalog_version, entries).await?,
         Write::PutEpss { source_id, scores } => {
             require_live(conn, boundary, &source_id, AdvisorySourceKind::Epss).await?;
             for score in scores {
@@ -976,6 +1016,65 @@ async fn require_purgeable(
         return Err(rejected(format!(
             "blob {blake3} is {class} but evidence of class {effective} still needs it"
         )));
+    }
+    Ok(())
+}
+
+async fn replace_kev(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    unit: &mut UnitState,
+    source_id: &str,
+    catalog_version: &str,
+    entries: Vec<corro_store::KevRecord>,
+) -> StoreResult<()> {
+    let b = boundary.as_str();
+    require_live(&mut *conn, boundary, source_id, AdvisorySourceKind::Kev).await?;
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.catalog_version != catalog_version)
+    {
+        return Err(StoreError::Integrity(format!(
+            "KEV entry {} is from catalogue {}, not {catalog_version}",
+            entry.cve_id, entry.catalog_version
+        )));
+    }
+    if let Some(current) = read::kev_version_in(&mut *conn, boundary).await?
+        && current.as_str() >= catalog_version
+    {
+        return Err(rejected(format!(
+            "KEV catalogue {catalog_version} is not newer than the stored {current}"
+        )));
+    }
+    for entry in entries {
+        sqlx::query(
+            "INSERT INTO kev_entry (boundary_id, cve_id, date_added, catalog_version, source_id) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (boundary_id, cve_id) DO UPDATE \
+             SET date_added = excluded.date_added, catalog_version = excluded.catalog_version, \
+             source_id = excluded.source_id, removed_in = NULL",
+        )
+        .bind(b)
+        .bind(entry.cve_id.as_str())
+        .bind(entry.date_added.as_str())
+        .bind(catalog_version)
+        .bind(source_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_error)?;
+    }
+    // Every listed row the new catalogue did not refresh has left it.
+    let removed = sqlx::query(
+        "UPDATE kev_entry SET removed_in = ? WHERE boundary_id = ? AND removed_in IS NULL \
+         AND catalog_version < ? RETURNING cve_id",
+    )
+    .bind(catalog_version)
+    .bind(b)
+    .bind(catalog_version)
+    .fetch_all(conn)
+    .await
+    .map_err(db_error)?;
+    for row in &removed {
+        unit.kev_removed.push(codec::text(row, "cve_id")?);
     }
     Ok(())
 }

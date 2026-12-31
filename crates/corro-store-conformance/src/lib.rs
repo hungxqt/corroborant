@@ -34,6 +34,8 @@ pub const CASES: &[&str] = &[
     "seal-idempotent",
     "terminal-runs-not-rewritten",
     "stale-advisory-rejected",
+    "kev-replace-records-removals",
+    "newest-revisions-per-source",
     "job-claim-lease-fencing",
     "stale-fencing-token-rejected",
     "boundary-isolation",
@@ -59,6 +61,8 @@ pub async fn run_case<S: Store + WorkQueue>(store: &S, case: &str) -> CaseResult
         "seal-idempotent" => seal_idempotent(store).await,
         "terminal-runs-not-rewritten" => terminal_runs_not_rewritten(store).await,
         "stale-advisory-rejected" => stale_advisory_rejected(store).await,
+        "kev-replace-records-removals" => kev_replace_records_removals(store).await,
+        "newest-revisions-per-source" => newest_revisions_per_source(store).await,
         "job-claim-lease-fencing" => job_claim_lease_fencing(store).await,
         "stale-fencing-token-rejected" => stale_fencing_token_rejected(store).await,
         "boundary-isolation" => boundary_isolation(store).await,
@@ -1025,6 +1029,184 @@ async fn stale_advisory_rejected<S: Store>(store: &S) -> CaseResult {
         scored.is_some_and(|s| s.score_date == "2026-12-29"),
         "EPSS regressed"
     );
+    Ok(())
+}
+
+/// `ReplaceKev` needs a newer catalogue, removes the CVEs it no longer lists
+/// from ranking reads, keeps their rows for history and records the removal
+/// in the commit's audit entry. `catalogue_versions` names the catalogue's
+/// own versions.
+async fn kev_replace_records_removals<S: Store>(store: &S) -> CaseResult {
+    let b = setup(store, "kev-replace").await?;
+    for (id, kind) in [
+        ("kev", AdvisorySourceKind::Kev),
+        ("epss", AdvisorySourceKind::Epss),
+    ] {
+        let record = AdvisorySourceRecord {
+            id: id.to_owned(),
+            kind,
+            ecosystem: None,
+            state: SourceState::Live,
+        };
+        commit_one(store, &b, Write::PutAdvisorySource(record), 1)
+            .await
+            .map_err(show)?;
+    }
+    let versions = store.catalogue_versions(&b).await.map_err(show)?;
+    ensure!(
+        versions == corro_store::CatalogueVersions::default(),
+        "versions before any import: {versions:?}"
+    );
+    let entry = |cve: &str, version: &str| KevRecord {
+        cve_id: cve.to_owned(),
+        date_added: "2026-11-03".to_owned(),
+        catalog_version: version.to_owned(),
+    };
+    let replace = |version: &str, cves: &[&str]| Write::ReplaceKev {
+        source_id: "kev".to_owned(),
+        catalog_version: version.to_owned(),
+        entries: cves.iter().map(|cve| entry(cve, version)).collect(),
+    };
+    commit_one(store, &b, replace("2026.12.01", &["CVE-A", "CVE-B"]), 2)
+        .await
+        .map_err(show)?;
+    let receipt = commit_one(store, &b, replace("2026.12.29", &["CVE-A"]), 3)
+        .await
+        .map_err(show)?;
+    ensure!(
+        store.kev(&b, "CVE-B").await.map_err(show)?.is_none(),
+        "a removed CVE is still listed"
+    );
+    let listed = store.kev(&b, "CVE-A").await.map_err(show)?;
+    ensure!(
+        listed.is_some_and(|k| k.catalog_version == "2026.12.29"),
+        "the listed CVE was not refreshed"
+    );
+    let history = store.kev_entries(&b).await.map_err(show)?;
+    let expected = vec![
+        corro_store::KevEntry {
+            record: entry("CVE-A", "2026.12.29"),
+            removed_in: None,
+        },
+        corro_store::KevEntry {
+            record: entry("CVE-B", "2026.12.01"),
+            removed_in: Some("2026.12.29".to_owned()),
+        },
+    ];
+    ensure!(history == expected, "KEV history {history:?}");
+    let links = store
+        .audit_links(&b, receipt.audit_seq, 1)
+        .await
+        .map_err(show)?;
+    ensure!(
+        links.first().map(|l| &l.details["kev_removed"]) == Some(&json!(["CVE-B"])),
+        "the removal is not in the audit entry: {links:?}"
+    );
+    for stale in ["2026.12.29", "2026.12.15"] {
+        let result = commit_one(store, &b, replace(stale, &[]), 4).await;
+        ensure!(
+            matches!(result, Err(StoreError::Rejected(_))),
+            "replacing with catalogue {stale} gave {result:?}"
+        );
+    }
+    ensure!(
+        store.kev(&b, "CVE-A").await.map_err(show)?.is_some(),
+        "a refused replace removed entries"
+    );
+    let mixed = Write::ReplaceKev {
+        source_id: "kev".to_owned(),
+        catalog_version: "2027.01.05".to_owned(),
+        entries: vec![entry("CVE-C", "2027.01.04")],
+    };
+    let result = commit_one(store, &b, mixed, 5).await;
+    ensure!(
+        matches!(result, Err(StoreError::Integrity(_))),
+        "an entry of another catalogue gave {result:?}"
+    );
+    commit_one(
+        store,
+        &b,
+        Write::PutEpss {
+            source_id: "epss".to_owned(),
+            scores: vec![EpssRecord {
+                cve_id: "CVE-A".to_owned(),
+                score: EpssPcm::from_pcm(10).map_err(show)?,
+                percentile: EpssPcm::from_pcm(10).map_err(show)?,
+                score_date: "2026-12-30".to_owned(),
+                model_version: "v1".to_owned(),
+            }],
+        },
+        6,
+    )
+    .await
+    .map_err(show)?;
+    // An empty catalogue still advances the version.
+    commit_one(store, &b, replace("2027.01.10", &[]), 7)
+        .await
+        .map_err(show)?;
+    let versions = store.catalogue_versions(&b).await.map_err(show)?;
+    ensure!(
+        versions.kev_catalog_version.as_deref() == Some("2027.01.10")
+            && versions.epss_score_date.as_deref() == Some("2026-12-30"),
+        "catalogue versions {versions:?}"
+    );
+    ensure!(
+        store.kev(&b, "CVE-A").await.map_err(show)?.is_none(),
+        "an empty catalogue left CVE-A listed"
+    );
+    Ok(())
+}
+
+/// `newest_revisions` returns, per advisory of a source, the newest revision
+/// without its document.
+async fn newest_revisions_per_source<S: Store>(store: &S) -> CaseResult {
+    let b = setup(store, "newest-revisions").await?;
+    for id in ["osv-npm", "osv-pypi"] {
+        let record = AdvisorySourceRecord {
+            id: id.to_owned(),
+            kind: AdvisorySourceKind::Osv,
+            ecosystem: None,
+            state: SourceState::Live,
+        };
+        commit_one(store, &b, Write::PutAdvisorySource(record), 1)
+            .await
+            .map_err(show)?;
+    }
+    let npm = open_sync_run(&b, "osv-npm", "npm")?;
+    let pypi = open_sync_run(&b, "osv-pypi", "pypi")?;
+    let mut work = UnitOfWork::new()
+        .with(Write::PutSyncRun(npm.clone()))
+        .with(Write::PutSyncRun(pypi.clone()));
+    for (source, run, advisory, seconds) in [
+        ("osv-npm", &npm, "GHSA-B", 10),
+        ("osv-npm", &npm, "GHSA-B", 30),
+        ("osv-npm", &npm, "GHSA-A", 20),
+        ("osv-pypi", &pypi, "PYSEC-1", 40),
+    ] {
+        work.push(Write::PutAdvisoryRevision(revision(
+            source, &run.id, advisory, seconds,
+        )?));
+    }
+    store
+        .commit(&b, work, audit(&b, "advisory.import", 2)?)
+        .await
+        .map_err(show)?;
+    let heads = store.newest_revisions(&b, "osv-npm").await.map_err(show)?;
+    let expected: Vec<(String, UtcTimestamp, corro_model::Digest32)> =
+        [("GHSA-A", 20), ("GHSA-B", 30)]
+            .into_iter()
+            .map(|(id, seconds)| {
+                let doc = format!("{{\"id\":\"{id}\",\"modified\":{seconds}}}");
+                (id.to_owned(), at(seconds), sha256(doc.as_bytes()))
+            })
+            .collect();
+    let found: Vec<(String, UtcTimestamp, corro_model::Digest32)> = heads
+        .into_iter()
+        .map(|h| (h.advisory_id, h.modified, h.doc_sha256))
+        .collect();
+    ensure!(found == expected, "newest revisions {found:?}");
+    let none = store.newest_revisions(&b, "osv-go").await.map_err(show)?;
+    ensure!(none.is_empty(), "an unknown source has revisions: {none:?}");
     Ok(())
 }
 

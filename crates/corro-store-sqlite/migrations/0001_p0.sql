@@ -188,6 +188,8 @@ CREATE TABLE kev_entry (
     date_added       TEXT NOT NULL,
     catalog_version  TEXT NOT NULL,
     source_id        TEXT NOT NULL,
+    -- The catalogue version that no longer lists the CVE; NULL while listed.
+    removed_in       TEXT CHECK (removed_in IS NULL OR removed_in > catalog_version),
     PRIMARY KEY (boundary_id, cve_id),
     FOREIGN KEY (boundary_id, source_id) REFERENCES advisory_source (boundary_id, id)
 ) STRICT;

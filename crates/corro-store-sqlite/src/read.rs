@@ -8,12 +8,13 @@ use corro_model::{
 };
 use corro_store::{
     AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord,
-    AffectedRevision, AupAcceptance, Blob, BoundaryRecord, ComponentEdge, ComponentRecord,
-    CoverageEntry, CoverageStatus, CredentialKind, CredentialRecord, EngagementRecord, EpssRecord,
-    EvidenceCheckpoint, FindingRecord, JobKind, JobRecord, JobState, KevRecord, LegalHoldRecord,
-    MatchStatus, PrincipalKind, PrincipalRecord, ProducerManifestRecord, RankingItem,
-    RankingRecord, RetentionPolicyRecord, Role, ScanRunRecord, ScanStatus, SourceState,
-    SourceStatus, StoreError, StoreResult, SyncRunRecord, SyncStatus, VulnMatch,
+    AffectedRevision, AupAcceptance, Blob, BoundaryRecord, CatalogueVersions, ComponentEdge,
+    ComponentRecord, CoverageEntry, CoverageStatus, CredentialKind, CredentialRecord,
+    EngagementRecord, EpssRecord, EvidenceCheckpoint, FindingRecord, JobKind, JobRecord, JobState,
+    KevEntry, KevRecord, LegalHoldRecord, MatchStatus, PrincipalKind, PrincipalRecord,
+    ProducerManifestRecord, RankingItem, RankingRecord, RetentionPolicyRecord, RevisionHead, Role,
+    ScanRunRecord, ScanStatus, SourceState, SourceStatus, StoreError, StoreResult, SyncRunRecord,
+    SyncStatus, VulnMatch,
 };
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 
@@ -906,22 +907,112 @@ pub(crate) async fn kev(
 ) -> StoreResult<Option<KevRecord>> {
     let row = sqlx::query(
         "SELECT cve_id, date_added, catalog_version FROM kev_entry \
-         WHERE boundary_id = ? AND cve_id = ?",
+         WHERE boundary_id = ? AND cve_id = ? AND removed_in IS NULL",
     )
     .bind(boundary.as_str())
     .bind(cve_id)
     .fetch_optional(pool)
     .await
     .map_err(db_error)?;
-    row.as_ref()
+    row.as_ref().map(kev_row).transpose()
+}
+
+fn kev_row(row: &SqliteRow) -> StoreResult<KevRecord> {
+    Ok(KevRecord {
+        cve_id: codec::text(row, "cve_id")?,
+        date_added: codec::text(row, "date_added")?,
+        catalog_version: codec::text(row, "catalog_version")?,
+    })
+}
+
+pub(crate) async fn kev_entries(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<KevEntry>> {
+    let rows = sqlx::query(
+        "SELECT cve_id, date_added, catalog_version, removed_in FROM kev_entry \
+         WHERE boundary_id = ? ORDER BY cve_id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
         .map(|row| {
-            Ok(KevRecord {
-                cve_id: codec::text(row, "cve_id")?,
-                date_added: codec::text(row, "date_added")?,
-                catalog_version: codec::text(row, "catalog_version")?,
+            Ok(KevEntry {
+                record: kev_row(row)?,
+                removed_in: codec::opt_text(row, "removed_in")?,
             })
         })
-        .transpose()
+        .collect()
+}
+
+/// The newest KEV catalogue version stored, counting versions that only removed entries.
+pub(crate) async fn kev_version_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+) -> StoreResult<Option<String>> {
+    let row = sqlx::query(
+        "SELECT MAX(version) AS version FROM ( \
+         SELECT catalog_version AS version FROM kev_entry WHERE boundary_id = ? \
+         UNION ALL SELECT removed_in FROM kev_entry WHERE boundary_id = ? AND removed_in IS NOT NULL)",
+    )
+    .bind(boundary.as_str())
+    .bind(boundary.as_str())
+    .fetch_one(conn)
+    .await
+    .map_err(db_error)?;
+    codec::opt_text(&row, "version")
+}
+
+pub(crate) async fn catalogue_versions(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<CatalogueVersions> {
+    // One read transaction, so both values come from the same snapshot.
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let kev_catalog_version = kev_version_in(&mut tx, boundary).await?;
+    let row = sqlx::query("SELECT MAX(score_date) AS date FROM epss_score WHERE boundary_id = ?")
+        .bind(boundary.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    let epss_score_date = codec::opt_text(&row, "date")?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(CatalogueVersions {
+        kev_catalog_version,
+        epss_score_date,
+    })
+}
+
+pub(crate) async fn newest_revisions(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    source_id: &str,
+) -> StoreResult<Vec<RevisionHead>> {
+    let rows = sqlx::query(
+        "SELECT r.advisory_id, r.modified, r.doc_sha256 FROM advisory_revision r \
+         WHERE r.boundary_id = ? AND r.advisory_id IN ( \
+           SELECT advisory_id FROM advisory_revision WHERE boundary_id = ? AND source_id = ?) \
+         AND r.modified = (SELECT MAX(m.modified) FROM advisory_revision m \
+           WHERE m.boundary_id = r.boundary_id AND m.advisory_id = r.advisory_id) \
+         ORDER BY r.advisory_id",
+    )
+    .bind(boundary.as_str())
+    .bind(boundary.as_str())
+    .bind(source_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(RevisionHead {
+                advisory_id: codec::text(row, "advisory_id")?,
+                modified: codec::timestamp(row, "modified")?,
+                doc_sha256: codec::digest(row, "doc_sha256")?,
+            })
+        })
+        .collect()
 }
 
 pub(crate) async fn epss(

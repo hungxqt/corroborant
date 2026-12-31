@@ -20,11 +20,12 @@ use corro_model::{
 };
 use corro_store::{
     AdvisoryRevisionRecord, AdvisorySourceRecord, AffectedRevision, AupAcceptance, Blob,
-    BoundaryRecord, ChainHead, CommitReceipt, ComponentEdge, ComponentRecord, CoverageEntry,
-    CredentialRecord, EngagementRecord, EpssRecord, EvidenceCheckpoint, EvidenceLink,
-    FindingRecord, JobRecord, KevRecord, LegalHoldRecord, PrincipalRecord, ProducerManifestRecord,
-    RankingRecord, RetentionPolicyRecord, Role, ScanRunRecord, SourceStatus, Statement, Store,
-    StoreResult, SyncRunRecord, UnitOfWork, VulnMatch,
+    BoundaryRecord, CatalogueVersions, ChainHead, CommitReceipt, ComponentEdge, ComponentRecord,
+    CoverageEntry, CredentialRecord, EngagementRecord, EpssRecord, EvidenceCheckpoint,
+    EvidenceLink, FindingRecord, JobRecord, KevEntry, KevRecord, LegalHoldRecord, PrincipalRecord,
+    ProducerManifestRecord, RankingRecord, RetentionPolicyRecord, RevisionHead, Role,
+    ScanRunRecord, SourceStatus, Statement, Store, StoreResult, SyncRunRecord, UnitOfWork,
+    VulnMatch,
 };
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
@@ -217,6 +218,7 @@ async fn apply_unit(
         match statement {
             Statement::Write(item) => write::apply(conn, boundary, &mut unit, item).await?,
             Statement::AppendAudit(draft) => {
+                let draft = unit.annotate(draft)?;
                 receipt = Some(append_audit_in(conn, boundary, draft).await?);
             }
         }
@@ -475,6 +477,22 @@ impl Store for SqliteStore {
 
     async fn kev(&self, boundary: &BoundaryId, cve_id: &str) -> StoreResult<Option<KevRecord>> {
         read::kev(&self.pool, boundary, cve_id).await
+    }
+
+    async fn kev_entries(&self, boundary: &BoundaryId) -> StoreResult<Vec<KevEntry>> {
+        read::kev_entries(&self.pool, boundary).await
+    }
+
+    async fn catalogue_versions(&self, boundary: &BoundaryId) -> StoreResult<CatalogueVersions> {
+        read::catalogue_versions(&self.pool, boundary).await
+    }
+
+    async fn newest_revisions(
+        &self,
+        boundary: &BoundaryId,
+        source_id: &str,
+    ) -> StoreResult<Vec<RevisionHead>> {
+        read::newest_revisions(&self.pool, boundary, source_id).await
     }
 
     async fn epss(&self, boundary: &BoundaryId, cve_id: &str) -> StoreResult<Option<EpssRecord>> {
