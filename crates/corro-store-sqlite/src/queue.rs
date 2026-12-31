@@ -1,5 +1,8 @@
 //! The job queue on SQLite: one `UPDATE … RETURNING` claims a job and bumps
 //! its fencing token; terminal writes check the token inside the transaction.
+//!
+//! `claim` is intentionally unaudited (operational lease dispatch; terminal
+//! outcomes are audited atomically in `complete`, see `corro-store` docs, F9).
 
 use corro_model::{AuditDraft, BoundaryId, JobId, UtcTimestamp};
 use corro_store::{
@@ -18,34 +21,51 @@ impl WorkQueue for SqliteStore {
         lease_seconds: u32,
         now: UtcTimestamp,
     ) -> StoreResult<Option<ClaimedJob>> {
-        let Some(first) = kinds.first() else {
+        if kinds.is_empty() {
             return Ok(None);
-        };
-        // Three placeholders cover every job kind; unused ones repeat the first kind.
-        let kind_at = |index: usize| kinds.get(index).unwrap_or(first).as_str();
+        }
+        // Deduplicate kinds and build the exact IN (?, ...) list so no kind is dropped (F10).
+        let mut unique: Vec<&str> = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            let s = kind.as_str();
+            if !unique.contains(&s) {
+                unique.push(s);
+            }
+        }
         let expires = now
             .checked_add_seconds(i64::from(lease_seconds))
             .map_err(|e| StoreError::Integrity(e.to_string()))?;
-        let row = sqlx::query(
-            "UPDATE job SET state = 'leased', lease_owner = ?, lease_expires_at = ?, \
-             fencing_token = fencing_token + 1, attempts = attempts + 1 \
-             WHERE (boundary_id, id) = (SELECT boundary_id, id FROM job \
-               WHERE kind IN (?, ?, ?) AND not_before <= ? \
-               AND (state = 'queued' OR (state = 'leased' AND lease_expires_at <= ?)) \
-               ORDER BY not_before, id LIMIT 1) \
-             RETURNING boundary_id, id, kind, payload_jcs, fencing_token, attempts, \
-             lease_expires_at",
-        )
-        .bind(worker.0.as_str())
-        .bind(expires.to_string())
-        .bind(kind_at(0))
-        .bind(kind_at(1))
-        .bind(kind_at(2))
-        .bind(now.to_string())
-        .bind(now.to_string())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_error)?;
+        let now_text = now.to_string();
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "UPDATE job SET state = 'leased', lease_owner = ",
+        );
+        qb.push_bind(worker.0.as_str())
+            .push(", lease_expires_at = ")
+            .push_bind(expires.to_string())
+            .push(
+                ", fencing_token = fencing_token + 1, attempts = attempts + 1 \
+                 WHERE (boundary_id, id) = (SELECT boundary_id, id FROM job WHERE kind IN (",
+            );
+        {
+            let mut sep = qb.separated(", ");
+            for kind in &unique {
+                sep.push_bind(*kind);
+            }
+        }
+        qb.push(") AND not_before <= ")
+            .push_bind(now_text.as_str())
+            .push(" AND (state = 'queued' OR (state = 'leased' AND lease_expires_at <= ")
+            .push_bind(now_text.as_str())
+            .push(
+                ")) ORDER BY not_before, id LIMIT 1) \
+                 RETURNING boundary_id, id, kind, payload_jcs, fencing_token, attempts, \
+                 lease_expires_at",
+            );
+        let row = qb
+            .build()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
         row.as_ref()
             .map(|row| {
                 Ok(ClaimedJob {
@@ -70,6 +90,7 @@ impl WorkQueue for SqliteStore {
         work: UnitOfWork,
         audit: AuditDraft,
     ) -> StoreResult<CommitReceipt> {
+        crate::write::verify_blobs_in_unit(&work).await?;
         let mut tx = self.begin().await?;
         let row =
             sqlx::query("SELECT state, fencing_token FROM job WHERE boundary_id = ? AND id = ?")

@@ -2,11 +2,16 @@
 //!
 //! Every mutation goes through [`Store::commit`] (or [`WorkQueue::complete`]),
 //! which applies a [`UnitOfWork`] and appends its audit entry as the last
-//! statement of the same transaction (INV-52): there is no write API that
-//! skips the audit. Refusals use [`Store::append_audit`] on its own, because
-//! their audit is best-effort (INV-10). Every call takes a [`BoundaryId`]
-//! (INV-95); records never cross boundaries. `Future` comes from the Rust 2024
-//! prelude.
+//! statement of the same transaction (INV-52). The sole exceptions are:
+//! - [`WorkQueue::claim`], which takes no actor or audit draft (operational
+//!   lease dispatch; terminal outcomes are audited atomically in
+//!   [`WorkQueue::complete`], F9).
+//! - [`Store::append_audit`], used on its own for refusals whose audit is
+//!   best-effort (INV-10).
+//!
+//! Every call takes a [`BoundaryId`] (INV-95) except [`Store::list_boundaries`],
+//! which is local bootstrap-only; records never cross boundaries. `Future` comes
+//! from the Rust 2024 prelude.
 
 pub mod records;
 
@@ -362,7 +367,8 @@ pub trait Store: Send + Sync {
         audit: AuditDraft,
     ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send;
 
-    /// Every boundary in the store, by id.
+    /// Every boundary in the store, by id. Local bootstrap-only (the one read
+    /// that does not take a [`BoundaryId`], F9).
     fn list_boundaries(&self) -> impl Future<Output = StoreResult<Vec<BoundaryRecord>>> + Send;
 
     /// The boundary record.
@@ -607,6 +613,7 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = StoreResult<Vec<AffectedRevision>>> + Send;
 
     /// Every revision of an advisory, by modified time (affected rows and aliases included).
+    /// `aliases` on each record is the advisory-wide union read in the same snapshot (F20).
     fn advisory_revisions(
         &self,
         boundary: &BoundaryId,
