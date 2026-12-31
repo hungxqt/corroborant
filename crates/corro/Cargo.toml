@@ -10,6 +10,21 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+corro-advisory.workspace = true
+corro-config.workspace = true
+corro-export.workspace = true
+corro-kernel.workspace = true
+corro-model.workspace = true
+corro-pipeline.workspace = true
+corro-plugin-host.workspace = true
+corro-store.workspace = true
+corro-store-sqlite.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+corro-testkit.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

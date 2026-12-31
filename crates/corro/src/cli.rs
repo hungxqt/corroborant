@@ -16,6 +16,9 @@ pub struct Cli {
     /// Named profile, for example `ci-strict`.
     #[arg(long, global = true, value_name = "NAME")]
     pub profile: Option<String>,
+    /// Suppress non-critical diagnostic messages (never suppresses custody-tamper warnings or refusals).
+    #[arg(long, short, global = true)]
+    pub quiet: bool,
     /// The command to run.
     #[command(subcommand)]
     pub command: Command,
@@ -381,20 +384,9 @@ pub enum ConfigCommand {
     Check,
 }
 
-/// Runs a parsed command. Every handler except `exit-codes` arrives in M7.
+/// Runs a parsed command.
 pub fn run(cli: Cli) -> Exit {
-    match cli.command {
-        Command::ExitCodes => {
-            for exit in Exit::ALL {
-                println!("{}\t{}", exit.code(), exit.name());
-            }
-            Exit::Success
-        }
-        _ => {
-            eprintln!("error: this command is not available in this build yet");
-            Exit::Runtime
-        }
-    }
+    crate::commands::dispatch(cli)
 }
 
 #[cfg(test)]

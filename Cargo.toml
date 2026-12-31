@@ -14,9 +14,12 @@ publish = false
 # Internal crates (path only; never published in P0). Later milestones add each one here when a
 # member first depends on it.
 corro-advisory = { path = "crates/corro-advisory" }
+corro-config = { path = "crates/corro-config" }
 corro-export = { path = "crates/corro-export" }
 corro-kernel = { path = "crates/corro-kernel" }
 corro-model = { path = "crates/corro-model" }
+corro-pipeline = { path = "crates/corro-pipeline" }
+corro-plugin-host = { path = "crates/corro-plugin-host" }
 corro-plugin-sdk = { path = "crates/corro-plugin-sdk" }
 corro-store = { path = "crates/corro-store" }
 corro-store-conformance = { path = "crates/corro-store-conformance" }

@@ -66,6 +66,50 @@ impl Exit {
             Self::Success
         }
     }
+
+    /// Short contract meaning shown in `docs/reference/exit-codes.md`.
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::Success => {
+                "Finished; nothing at or above the threshold (and coverage complete under `--strict-coverage`)."
+            }
+            Self::Runtime => {
+                "Unexpected runtime error (including panics caught by `catch_unwind`)."
+            }
+            Self::Usage => {
+                "Invalid arguments or configuration (including fatal config errors and newer database schemas)."
+            }
+            Self::IncompleteCoverage => {
+                "Coverage incomplete under `--strict-coverage` (or a review item or missing required catalogue); never a pass."
+            }
+            Self::FindingsOverThreshold => {
+                "Findings at or above the threshold (wins over incomplete coverage)."
+            }
+            Self::Refused => {
+                "Governance refused the action (gate, authorisation, acceptable use or plugin verification); `scope test` returns 5 on deny."
+            }
+            Self::CustodyNotIntact => "An evidence or audit chain is not intact.",
+        }
+    }
+}
+
+/// The reference table `docs/reference/exit-codes.md`, generated from [`Exit::ALL`].
+pub fn reference_table() -> String {
+    let mut out = String::from(
+        "# Exit codes\n\n\
+         Generated from `corro::exit::Exit`; do not edit by hand.\n\
+         Run `corro exit-codes` for the tab-separated contract table.\n\n\
+         | Code | Name | Meaning |\n| --- | --- | --- |\n",
+    );
+    for exit in Exit::ALL {
+        out.push_str(&format!(
+            "| {} | `{}` | {} |\n",
+            exit.code(),
+            exit.name(),
+            exit.meaning()
+        ));
+    }
+    out
 }
 
 impl From<Exit> for ExitCode {
