@@ -389,6 +389,143 @@ pub fn run(cli: Cli) -> Exit {
     crate::commands::dispatch(cli)
 }
 
+/// Renders the deterministic Markdown CLI reference from the `clap` command tree (R-12, M9.4).
+pub fn reference_markdown() -> String {
+    use clap::CommandFactory;
+
+    let mut out = String::from(
+        "# CLI reference\n\n\
+         Generated from `corro::cli::Cli`; do not edit by hand.\n",
+    );
+    let mut root = Cli::command();
+    root.build();
+    render_command(&root, &[], 2, &mut out);
+    out
+}
+
+fn md_cell(text: &str) -> String {
+    text.replace('\n', " ").replace('|', "\\|")
+}
+
+fn render_arg_name(arg: &clap::Arg) -> String {
+    if arg.is_positional() {
+        let name = arg
+            .get_value_names()
+            .and_then(|names| names.first())
+            .map_or_else(|| arg.get_id().as_str().to_ascii_uppercase(), |n| n.as_str().to_owned());
+        return format!("`<{name}>`");
+    }
+    let mut parts = Vec::new();
+    if let Some(short) = arg.get_short() {
+        parts.push(format!("-{short}"));
+    }
+    if let Some(long) = arg.get_long() {
+        parts.push(format!("--{long}"));
+    }
+    let takes_value = arg
+        .get_num_args()
+        .is_some_and(|range| range.max_values() > 0);
+    let value = if takes_value {
+        arg.get_value_names()
+            .and_then(|names| names.first())
+            .map(|name| format!(" <{}>", name.as_str()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    format!("`{}{value}`", parts.join(", "))
+}
+
+fn render_command(cmd: &clap::Command, parents: &[&str], level: usize, out: &mut String) {
+    let mut path = parents.to_vec();
+    path.push(cmd.get_name());
+    let heading = "#".repeat(level.min(6));
+    out.push_str(&format!("\n{heading} `{}`\n", path.join(" ")));
+    if let Some(about) = cmd.get_about() {
+        let text = about.to_string();
+        if !text.is_empty() {
+            out.push_str(&format!("\n{text}\n"));
+        }
+    }
+
+    let args: Vec<&clap::Arg> = cmd
+        .get_arguments()
+        .filter(|arg| {
+            let id = arg.get_id().as_str();
+            id != "help"
+                && !(id == "version" && !arg.is_positional())
+                && !(level > 2 && arg.is_global_set())
+        })
+        .collect();
+    if !args.is_empty() {
+        out.push_str(
+            "\n| Argument | Kind | Required | Values / Default | Description |\n\
+             | --- | --- | --- | --- | --- |\n",
+        );
+        for arg in args {
+            let name = render_arg_name(arg);
+            let kind = if arg.is_positional() {
+                "positional"
+            } else if arg.is_global_set() {
+                "global option"
+            } else {
+                "option"
+            };
+            let required = if arg.is_required_set() { "yes" } else { "no" };
+            let mut meta = Vec::new();
+            let possible: Vec<String> = arg
+                .get_possible_values()
+                .into_iter()
+                .filter(|v| !v.is_hide_set())
+                .map(|v| format!("`{}`", v.get_name()))
+                .collect();
+            if !possible.is_empty() {
+                meta.push(format!("values: {}", possible.join(", ")));
+            }
+            let defaults: Vec<String> = arg
+                .get_default_values()
+                .iter()
+                .map(|v| format!("`{}`", v.to_string_lossy()))
+                .collect();
+            if !defaults.is_empty() {
+                meta.push(format!("default: {}", defaults.join(", ")));
+            }
+            let meta_cell = if meta.is_empty() {
+                "-".to_owned()
+            } else {
+                md_cell(&meta.join("; "))
+            };
+            let desc = arg
+                .get_help()
+                .map(|h| md_cell(&h.to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "-".to_owned());
+            out.push_str(&format!(
+                "| {name} | {kind} | {required} | {meta_cell} | {desc} |\n"
+            ));
+        }
+    }
+
+    let subs: Vec<&clap::Command> = cmd
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help" && !sub.is_hide_set())
+        .collect();
+    if !subs.is_empty() {
+        out.push_str("\n| Subcommand | Summary |\n| --- | --- |\n");
+        for sub in &subs {
+            let summary = sub
+                .get_about()
+                .map(|a| md_cell(&a.to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "-".to_owned());
+            out.push_str(&format!("| `{}` | {summary} |\n", sub.get_name()));
+        }
+        for sub in subs {
+            render_command(sub, &path, level + 1, out);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;

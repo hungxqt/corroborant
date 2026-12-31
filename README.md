@@ -27,6 +27,8 @@ cargo xtask layering
 
 ## Documentation
 
+- Quickstart: [English](docs/quickstart.en.md) · [Tiếng Việt](docs/quickstart.vi.md)
+- Reference: [CLI](docs/reference/cli.md) · [Exit codes](docs/reference/exit-codes.md) · [Refusal codes](docs/reference/refusal-codes.md) · [Governance handbook](docs/reference/governance-handbook.md)
 - Design: [`docs/design/`](docs/design/)
 - Decisions: [`docs/decisions/`](docs/decisions/)
 

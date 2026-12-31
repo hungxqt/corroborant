@@ -27,6 +27,8 @@ cargo xtask layering
 
 ## Tài liệu
 
+- Bắt đầu nhanh: [Tiếng Việt](docs/quickstart.vi.md) · [English](docs/quickstart.en.md)
+- Tham chiếu: [CLI](docs/reference/cli.md) · [Mã thoát](docs/reference/exit-codes.md) · [Mã từ chối](docs/reference/refusal-codes.md) · [Sổ tay quản trị](docs/reference/governance-handbook.md)
 - Thiết kế: [`docs/design/`](docs/design/)
 - Quyết định: [`docs/decisions/`](docs/decisions/)
 
