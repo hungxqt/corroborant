@@ -422,19 +422,22 @@ fn full_cli_onboarding_exports_warnings_and_exit_codes_0_to_6() {
         seq: 999,
         link_hash: Digest32::from_bytes([0xab; 32]),
     };
+    let signed_at = at_seconds(1_767_500_000);
     let payload = to_canonical_value_bytes(&json!({
+        "schema": ANCHOR_SCHEMA,
         "engagement": eng_id,
         "seq": head.seq,
         "link_hash": head.link_hash,
+        "signed_at": signed_at,
     }))
     .unwrap();
-    let sig = op_key.sign(domains::EVIDENCE_CHECKPOINT, &payload);
+    let sig = op_key.sign(domains::EVIDENCE_ANCHOR, &payload);
     let fake_anchor = Anchor {
         schema: ANCHOR_SCHEMA.to_owned(),
         engagement: eng_id.clone(),
         seq: head.seq,
         link_hash: head.link_hash,
-        signed_at: at_seconds(1_767_500_000),
+        signed_at,
         signer: format!("ed25519:{}", to_hex(&op_key.public_key())),
         signature: to_hex(&sig),
     };

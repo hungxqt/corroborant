@@ -20,8 +20,8 @@ use corro_kernel::{
     authn, engagement,
 };
 use corro_model::{
-    BoundaryId, Ecosystem, EngagementId, PrincipalId, RetentionClass, Severity, UtcTimestamp,
-    sha256,
+    BoundaryId, Ecosystem, EngagementId, EvidenceLink, PrincipalId, RetentionClass, Severity,
+    UtcTimestamp, sha256,
 };
 use corro_pipeline::acquire::{AcquireLimits, acquire};
 use corro_pipeline::analyzer::InputFile;
@@ -308,7 +308,9 @@ async fn end_to_end_demo_app_seals_evidence_ranks_and_exports_deterministically(
     let audited = evidence::audited_heads(&env.store, &env.boundary, &eng)
         .await
         .unwrap();
-    assert_eq!(audited, vec![links[4].head()]);
+    let mut expected_audited: Vec<_> = links.iter().map(EvidenceLink::head).collect();
+    expected_audited.push(links[4].head());
+    assert_eq!(audited, expected_audited);
 
     let findings = env.store.findings(&env.boundary, &eng).await.unwrap();
     assert_eq!(findings.len() as u64, result.findings);
@@ -348,12 +350,21 @@ async fn end_to_end_demo_app_seals_evidence_ranks_and_exports_deterministically(
     assert!(!manifest_text.contains(&links[1].content_sha256.to_string()));
 
     // Purging raw-output preserves evidence verification and report loading.
+    let after_floor = env
+        .now
+        .checked_add_seconds(evidence::P0_FIXED_FLOOR_SECONDS)
+        .unwrap();
+    let guard = evidence::PurgeGuard {
+        legal_hold: evidence::LegalHoldCheck::Clear,
+        floor_check: Ok(()),
+    };
     evidence::purge_content(
         &env.store,
         &env.boundary,
         &env.operator_id,
         &links[1].content_blake3,
-        env.now,
+        &guard,
+        after_floor,
     )
     .await
     .unwrap();
