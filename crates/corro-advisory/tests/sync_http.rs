@@ -194,9 +194,10 @@ async fn a_failed_download_writes_nothing() {
         missing,
         Err(SyncError::Status { status: 404, .. })
     ));
+    // m12: failed downloads append audit entries (redacted URL) without creating sources.
     assert_eq!(
         store.audit_head(&boundary).await.unwrap().map(|h| h.seq),
-        seq
+        seq.map(|s| s + 2)
     );
     assert!(store.advisory_sources(&boundary).await.unwrap().is_empty());
     // The temporary download is removed.
@@ -240,5 +241,42 @@ async fn an_html_200_page_for_osv_is_rejected_and_never_credits_the_ecosystem() 
     assert!(
         covered.imported_ecosystems().is_empty(),
         "B1: HTML 200 must never credit npm"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_client_does_not_follow_redirects() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let response = "HTTP/1.1 302 Found\r\nLocation: http://example.invalid/kev.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let (dir, store, boundary, actor) = store().await;
+    let _ = dir;
+    let client = SyncClient::allowing_loopback_http().unwrap();
+    let context = ImportContext {
+        store: &store,
+        boundary: &boundary,
+        actor: &actor,
+        now: at_seconds(10),
+    };
+    let err = sync_kev(&context, &client, &format!("http://{address}/kev.json"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SyncError::Status { status: 302, .. }),
+        "expected redirect refusal (302), got {err:?}"
     );
 }

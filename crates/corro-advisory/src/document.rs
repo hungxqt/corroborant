@@ -47,15 +47,129 @@ pub struct OsvDocument {
     sha256: Digest32,
 }
 
+/// A validated document together with any partial-parse drop reasons (m7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialParse {
+    /// The canonical document ready to store.
+    pub document: OsvDocument,
+    /// Stable reason codes describing fields or `affected[]` entries dropped.
+    pub dropped: Vec<&'static str>,
+}
+
+/// Parses a JSON value strictly: repeated member names in any object and trailing bytes fail.
+pub(crate) fn parse_strict_json(bytes: &[u8]) -> Result<Value, String> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let StrictValue(value) =
+        StrictValue::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+    deserializer.end().map_err(|error| error.to_string())?;
+    Ok(value)
+}
+
+fn is_freeform_key(key: &str) -> bool {
+    matches!(key, "database_specific" | "ecosystem_specific")
+}
+
+/// Removes non-canonical numbers (such as fractional floats) inside free-form objects/arrays.
+/// Returns `true` when anything was removed.
+fn strip_non_canonical_freeform_value(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut dropped = false;
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                let remove = match map.get_mut(&key) {
+                    Some(Value::Number(_)) => to_canonical_value_bytes(&map[&key]).is_err(),
+                    Some(child) => {
+                        if strip_non_canonical_freeform_value(child) {
+                            dropped = true;
+                        }
+                        false
+                    }
+                    None => false,
+                };
+                if remove {
+                    map.remove(&key);
+                    dropped = true;
+                }
+            }
+            dropped
+        }
+        Value::Array(items) => {
+            let mut dropped = false;
+            let mut kept = Vec::with_capacity(items.len());
+            for mut item in std::mem::take(items) {
+                match &item {
+                    Value::Number(_) if to_canonical_value_bytes(&item).is_err() => {
+                        dropped = true;
+                    }
+                    _ => {
+                        if strip_non_canonical_freeform_value(&mut item) {
+                            dropped = true;
+                        }
+                        kept.push(item);
+                    }
+                }
+            }
+            *items = kept;
+            dropped
+        }
+        _ => false,
+    }
+}
+
+fn strip_non_canonical_freeform(value: &mut Value) -> bool {
+    let mut dropped = false;
+    if let Value::Object(map) = value {
+        for (key, child) in map.iter_mut() {
+            if is_freeform_key(key) {
+                dropped |= strip_non_canonical_freeform_value(child);
+            } else if key == "affected"
+                && let Value::Array(items) = child
+            {
+                for item in items {
+                    if let Value::Object(entry) = item {
+                        for (ekey, echild) in entry.iter_mut() {
+                            if is_freeform_key(ekey) {
+                                dropped |= strip_non_canonical_freeform_value(echild);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dropped
+}
+
+/// Parses, validates and canonicalises a document for import, dropping only uncanonicalisable
+/// values inside free-form `database_specific`/`ecosystem_specific` fields and individual
+/// malformed `affected[]` entries (when at least one valid entry remains).
+pub fn parse_for_import(bytes: &[u8]) -> Result<PartialParse, DocumentProblem> {
+    let mut value = parse_strict_json(bytes).map_err(DocumentProblem::Json)?;
+    let mut dropped = Vec::new();
+    if to_canonical_value_bytes(&value).is_err() && strip_non_canonical_freeform(&mut value) {
+        dropped.push("dropped-freeform-field");
+    }
+    let (record, pruned, dropped_affected) = OsvRecord::from_value_partial(value)?;
+    if dropped_affected {
+        dropped.push("dropped-affected-entry");
+    }
+    let canonical = to_canonical_value_bytes(&pruned)?;
+    let sha256 = sha256(&canonical);
+    Ok(PartialParse {
+        document: OsvDocument {
+            record,
+            canonical,
+            sha256,
+        },
+        dropped,
+    })
+}
+
 impl OsvDocument {
     /// Parses, validates and canonicalises one document.
     pub fn parse(bytes: &[u8]) -> Result<Self, DocumentProblem> {
-        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-        let StrictValue(value) = StrictValue::deserialize(&mut deserializer)
-            .map_err(|error| DocumentProblem::Json(error.to_string()))?;
-        deserializer
-            .end()
-            .map_err(|error| DocumentProblem::Json(error.to_string()))?;
+        let value = parse_strict_json(bytes).map_err(DocumentProblem::Json)?;
         let canonical = to_canonical_value_bytes(&value)?;
         let record = OsvRecord::from_value(value)?;
         let sha256 = sha256(&canonical);
@@ -209,5 +323,29 @@ mod tests {
             OsvDocument::parse(b"{} trailing").unwrap_err().code(),
             "invalid-json"
         );
+    }
+
+    #[test]
+    fn partial_import_keeps_valid_entries_despite_freeform_float_or_bad_affected() {
+        let doc = br#"{
+            "id": "GHSA-part-0001-0001",
+            "modified": "2026-06-01T00:00:00Z",
+            "database_specific": {"score": 7.5, "source": "feed"},
+            "affected": [
+                {"package": {"ecosystem": "npm", "name": ""}, "versions": ["1.0.0"]},
+                {"package": {"ecosystem": "npm", "name": "good-pkg"}, "versions": ["2.0.0"]}
+            ]
+        }"#;
+        let parsed = parse_for_import(doc).unwrap();
+        assert_eq!(parsed.document.record().affected.len(), 1);
+        assert_eq!(
+            parsed.document.record().affected[0]
+                .package
+                .as_ref()
+                .map(|p| p.name.as_str()),
+            Some("good-pkg")
+        );
+        assert!(parsed.dropped.contains(&"dropped-freeform-field"));
+        assert!(parsed.dropped.contains(&"dropped-affected-entry"));
     }
 }

@@ -1,7 +1,12 @@
 //! Matching one component against the advisory catalogue (M6 6.4).
 //!
 //! - Every stored revision of every record counts: a component is affected when any of them
-//!   says so (INV-18; P0 has no retraction path, INV-19).
+//!   says so (INV-18; P0 has no retraction path, INV-19). Because the store skips older
+//!   revisions on import (INV-23), the stored union reflects revisions in arrival order
+//!   (owner decision pending on whether older revisions should also be kept as evidence).
+//! - For CVSS severity, each record contributes the preferred rating of its newest revision
+//!   (so downward corrections take effect), and the alias group takes the highest across its
+//!   records.
 //! - Records that share identifiers are one vulnerability with a deterministic winner
 //!   (INV-20); see [`crate::alias`].
 //! - A pair that cannot be evaluated is reported as undecided with coverage gap
@@ -114,8 +119,8 @@ impl AdvisoryMatch {
         &self.affected_revisions
     }
 
-    /// The highest CVSS rating across every revision of the group's records (record-level and
-    /// package-level vectors); `None` when no vector can be scored.
+    /// The highest CVSS rating across the group's records, using each record's newest revision
+    /// (record-level and package-level vectors); `None` when no vector can be scored.
     pub const fn cvss(&self) -> Option<&SourcedRating> {
         self.cvss.as_ref()
     }
@@ -192,7 +197,20 @@ pub fn match_component<'a>(
             state.affected_revisions.insert(record.modified);
         }
         state.verdict = std::mem::replace(&mut state.verdict, Verdict::NotAffected).union(verdict);
-        state.rating = SourcedRating::best(state.rating.take(), rating);
+        match state.latest_modified {
+            None => {
+                state.latest_modified = Some(record.modified);
+                state.rating = rating;
+            }
+            Some(prev) if record.modified > prev => {
+                state.latest_modified = Some(record.modified);
+                state.rating = rating;
+            }
+            Some(prev) if record.modified == prev => {
+                state.rating = SourcedRating::best(state.rating.take(), rating);
+            }
+            Some(_) => {}
+        }
     }
     graph
         .groups()
@@ -243,6 +261,7 @@ pub fn match_component<'a>(
 struct RecordState {
     verdict: Verdict,
     affected_revisions: BTreeSet<UtcTimestamp>,
+    latest_modified: Option<UtcTimestamp>,
     rating: Option<SourcedRating>,
 }
 /// A coverage gap raised by matching.

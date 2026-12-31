@@ -13,11 +13,11 @@
 //! newest stored revision of each advisory in it, plans it, takes the planned revisions with
 //! [`OsvImport::take_revisions`] and writes them with the counts so far in one unit of work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use corro_model::{Digest32, Ecosystem, UtcTimestamp};
 
-use crate::document::OsvDocument;
+use crate::document::{OsvDocument, parse_for_import};
 use crate::input::Document;
 use crate::{from_osv_ecosystem, osv_ecosystem};
 
@@ -137,6 +137,8 @@ pub struct OsvImport<F> {
     planned: BTreeMap<String, StoredRevision>,
     revisions: Vec<OsvDocument>,
     counts: SyncCounts,
+    partial_documents: u64,
+    partial_reasons: BTreeSet<&'static str>,
 }
 
 impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
@@ -156,6 +158,8 @@ impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
             planned: BTreeMap::new(),
             revisions: Vec::new(),
             counts: SyncCounts::default(),
+            partial_documents: 0,
+            partial_reasons: BTreeSet::new(),
         })
     }
 
@@ -172,6 +176,31 @@ impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
         let disposition = self.decide(parsed);
         self.count(disposition);
         disposition
+    }
+
+    /// Plans one parsed document that had free-form fields or malformed `affected[]` entries
+    /// dropped during import; if it is stored, the run is marked partial (m7, INV-22).
+    pub fn add_parsed_with_drops(
+        &mut self,
+        parsed: OsvDocument,
+        dropped: &[&'static str],
+    ) -> Disposition {
+        let disposition = self.add_parsed(parsed);
+        if disposition == Disposition::Stored && !dropped.is_empty() {
+            self.partial_documents += 1;
+            self.partial_reasons.extend(dropped.iter().copied());
+        }
+        disposition
+    }
+
+    /// Number of stored documents that had fields or `affected[]` entries dropped.
+    pub const fn partial_documents(&self) -> u64 {
+        self.partial_documents
+    }
+
+    /// Reasons why stored documents were partially parsed.
+    pub const fn partial_reasons(&self) -> &BTreeSet<&'static str> {
+        &self.partial_reasons
     }
 
     /// Counts a document that [`prepare`] rejected.
@@ -255,8 +284,8 @@ impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
     }
 }
 
-/// Reads and parses one document; a document that cannot be stored gives its quarantine
-/// disposition.
+/// Reads and parses one document strictly; a document that cannot be stored gives its
+/// quarantine disposition.
 pub fn prepare(document: Document) -> Result<OsvDocument, Disposition> {
     let bytes = match document.content {
         Ok(bytes) => bytes,
@@ -268,6 +297,25 @@ pub fn prepare(document: Document) -> Result<OsvDocument, Disposition> {
         }
     };
     OsvDocument::parse(&bytes).map_err(|problem| Disposition::Quarantined(problem.code()))
+}
+
+/// Reads and parses one document for import, dropping only uncanonicalisable free-form fields
+/// or individual malformed `affected[]` entries while returning their reason codes (m7).
+pub fn prepare_for_import(
+    document: Document,
+) -> Result<(OsvDocument, Vec<&'static str>), Disposition> {
+    let bytes = match document.content {
+        Ok(bytes) => bytes,
+        Err(crate::input::DocumentError::TooLarge) => {
+            return Err(Disposition::Quarantined("too-large"));
+        }
+        Err(crate::input::DocumentError::Unreadable(_)) => {
+            return Err(Disposition::Quarantined("unreadable"));
+        }
+    };
+    parse_for_import(&bytes)
+        .map(|parsed| (parsed.document, parsed.dropped))
+        .map_err(|problem| Disposition::Quarantined(problem.code()))
 }
 
 #[cfg(test)]

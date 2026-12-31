@@ -4,7 +4,7 @@ pkg:cargo/acme-parser@1.1.9:
   affected CVE-2026-1001 withheld=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] records=[GHSA-aaaa-0001-0001,RUSTSEC-2026-0001] key=dependency:CVE-2026-1001:pkg:cargo/acme-parser@1.1.9 affected_by=[RUSTSEC-2026-0001@2026-03-01T00:00:00.000000Z] cvss=9.8 v3.1 from GHSA-aaaa-0001-0001@2026-03-02T00:00:00.000000Z
 pkg:cargo/acme-parser@1.2.0: none
 pkg:npm/left-widget@1.8.0:
-  affected GHSA-bbbb-0002-0002 withheld=[] records=[GHSA-bbbb-0002-0002] key=dependency:GHSA-bbbb-0002-0002:pkg:npm/left-widget@1.8.0 affected_by=[GHSA-bbbb-0002-0002@2026-01-10T00:00:00.000000Z] cvss=9.3 v4.0 from GHSA-bbbb-0002-0002@2026-01-10T00:00:00.000000Z
+  affected GHSA-bbbb-0002-0002 withheld=[] records=[GHSA-bbbb-0002-0002] key=dependency:GHSA-bbbb-0002-0002:pkg:npm/left-widget@1.8.0 affected_by=[GHSA-bbbb-0002-0002@2026-01-10T00:00:00.000000Z] cvss=4.8 v3.1 from GHSA-bbbb-0002-0002@2026-06-10T00:00:00.000000Z
 pkg:npm/left-widget@2.0.0: none
 pkg:npm/odd-pkg@1.0.0:
   undecided OSV-2026-5 withheld=[] records=[OSV-2026-5] key=dependency:OSV-2026-5:pkg:npm/odd-pkg@1.0.0 reasons=[unknown-range-type] affected_by=[] cvss=none

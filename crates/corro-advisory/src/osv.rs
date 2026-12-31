@@ -208,6 +208,60 @@ impl OsvRecord {
         raw.validate()
     }
 
+    /// Validates an already parsed JSON value, dropping individual malformed `affected[]`
+    /// entries when at least one valid entry remains (or when the record had none). Returns
+    /// the validated record, the pruned JSON value, and whether any entry was dropped.
+    pub(crate) fn from_value_partial(
+        mut value: serde_json::Value,
+    ) -> Result<(Self, serde_json::Value, bool), OsvError> {
+        let Some(object) = value.as_object_mut() else {
+            return Err(OsvError::Json("expected an object".to_owned()));
+        };
+        let mut raw_affected_values = match object.get("affected") {
+            Some(serde_json::Value::Array(items)) => items.clone(),
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(_) => {
+                return Err(OsvError::Json("affected must be an array".to_owned()));
+            }
+        };
+        // Validate top-level fields without affected first.
+        object.insert("affected".to_owned(), serde_json::Value::Array(Vec::new()));
+        let mut record = Self::from_value(value.clone())?;
+        let had_entries = !raw_affected_values.is_empty();
+        let mut kept_entries = Vec::with_capacity(raw_affected_values.len());
+        let mut kept_values = Vec::with_capacity(raw_affected_values.len());
+        let mut first_error = None;
+        let mut dropped = false;
+        for (index, item) in raw_affected_values.drain(..).enumerate() {
+            let parsed = serde_json::from_value::<RawAffected>(item.clone())
+                .map_err(|error| OsvError::Json(error.to_string()))
+                .and_then(|raw| raw.validate(&record.id, index));
+            match parsed {
+                Ok(entry) => {
+                    kept_entries.push(entry);
+                    kept_values.push(item);
+                }
+                Err(error) => {
+                    dropped = true;
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if had_entries
+            && kept_entries.is_empty()
+            && let Some(error) = first_error
+        {
+            return Err(error);
+        }
+        record.affected = kept_entries;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("affected".to_owned(), serde_json::Value::Array(kept_values));
+        }
+        Ok((record, value, dropped))
+    }
+
     /// Whether some `affected[]` entry names a package in OSV ecosystem `ecosystem`.
     pub fn names_ecosystem(&self, ecosystem: &str) -> bool {
         self.affected.iter().any(|entry| {

@@ -112,6 +112,9 @@ enum Location {
     Path(PathBuf),
     /// An entry of the archive.
     Entry(usize),
+    /// A skipped entry (symlink, non-`.json` file, or unsupported type) reported so the
+    /// importer counts it as quarantined rather than silently dropping it (m8, INV-22).
+    Unreadable(DocumentError),
 }
 
 /// The documents of an input, yielded one at a time in name order.
@@ -136,13 +139,9 @@ impl OsvInput {
             let mut files = Vec::new();
             walk(path, path, &mut files)?;
             files.sort_by(|a, b| a.0.cmp(&b.0));
-            let entries = files
-                .into_iter()
-                .map(|(name, file)| (name, Location::Path(file)))
-                .collect::<Vec<_>>();
             return Ok(Self {
                 archive: None,
-                entries: entries.into_iter(),
+                entries: files.into_iter(),
             });
         }
         if is_zip(path)? {
@@ -150,13 +149,9 @@ impl OsvInput {
                 zip::ZipArchive::new(File::open(path).map_err(io_error)?).map_err(archive_error)?;
             let mut names = list_archive(&mut archive)?;
             names.sort_by(|a, b| a.0.cmp(&b.0));
-            let entries = names
-                .into_iter()
-                .map(|(name, index)| (name, Location::Entry(index)))
-                .collect::<Vec<_>>();
             return Ok(Self {
                 archive: Some(archive),
-                entries: entries.into_iter(),
+                entries: names.into_iter(),
             });
         }
         Ok(Self {
@@ -196,6 +191,7 @@ impl Iterator for OsvInput {
                 },
                 None => Err(DocumentError::Unreadable("archive is closed".to_owned())),
             },
+            Location::Unreadable(error) => Err(error),
         };
         Some(Document { name, content })
     }
@@ -216,35 +212,66 @@ pub fn read_osv_input(path: &Path, mut visit: impl FnMut(Document)) -> Result<us
     Ok(count)
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), InputError> {
+fn push_entry(
+    out: &mut Vec<(String, Location)>,
+    name: String,
+    loc: Location,
+) -> Result<(), InputError> {
+    if out.len() == MAX_DOCUMENTS {
+        return Err(InputError::TooManyDocuments);
+    }
+    out.push((name, loc));
+    Ok(())
+}
+
+fn relative_name(root: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Location)>) -> Result<(), InputError> {
     for entry in std::fs::read_dir(dir).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let kind = entry.file_type().map_err(io_error)?;
         let path = entry.path();
-        if kind.is_dir() {
+        if kind.is_symlink() {
+            push_entry(
+                out,
+                relative_name(root, &path),
+                Location::Unreadable(DocumentError::Unreadable("symlink not followed".to_owned())),
+            )?;
+        } else if kind.is_dir() {
             walk(root, &path, out)?;
         } else if kind.is_file() {
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            let name = relative
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            if is_json_name(&name) {
-                if out.len() == MAX_DOCUMENTS {
-                    return Err(InputError::TooManyDocuments);
-                }
-                out.push((name, path));
-            }
+            let name = relative_name(root, &path);
+            let loc = if is_json_name(&name) {
+                Location::Path(path)
+            } else {
+                Location::Unreadable(DocumentError::Unreadable("non-json entry".to_owned()))
+            };
+            push_entry(out, name, loc)?;
+        } else {
+            push_entry(
+                out,
+                relative_name(root, &path),
+                Location::Unreadable(DocumentError::Unreadable(
+                    "unsupported file type".to_owned(),
+                )),
+            )?;
         }
     }
     Ok(())
 }
 
-/// The JSON entries of an archive, as (name, index), in archive order.
+/// Every non-directory entry of an archive, in archive order. Symlinks and non-`.json` entries
+/// are marked unreadable so the importer counts them as quarantined (m8, INV-22).
 fn list_archive<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
-) -> Result<Vec<(String, usize)>, InputError> {
+) -> Result<Vec<(String, Location)>, InputError> {
     if archive.len() > MAX_DOCUMENTS {
         return Err(InputError::TooManyDocuments);
     }
@@ -255,9 +282,17 @@ fn list_archive<R: Read + Seek>(
             continue;
         }
         let name = entry.name().map_err(archive_error)?.into_owned();
-        if is_json_name(&name) {
-            names.push((name, index));
-        }
+        let is_symlink = entry
+            .unix_mode()
+            .is_some_and(|mode| (mode & 0o170000) == 0o120000);
+        let loc = if is_symlink {
+            Location::Unreadable(DocumentError::Unreadable("symlink not followed".to_owned()))
+        } else if is_json_name(&name) {
+            Location::Entry(index)
+        } else {
+            Location::Unreadable(DocumentError::Unreadable("non-json entry".to_owned()))
+        };
+        names.push((name, loc));
     }
     Ok(names)
 }
@@ -269,6 +304,29 @@ pub struct InputSurvey {
     pub sha256: Digest32,
     /// P0 ecosystems named by the readable documents; empty unless they were asked for.
     pub ecosystems: BTreeSet<Ecosystem>,
+    /// Per-entry digest strings recorded for directory inputs so pass 2 can detect edits (m6).
+    pub file_digests: BTreeMap<String, String>,
+}
+
+/// Streams a single file into a private temporary snapshot while computing its SHA-256 (m6).
+pub(crate) fn snapshot_file(
+    path: &Path,
+) -> Result<(tempfile::NamedTempFile, Digest32), InputError> {
+    use std::io::Write as _;
+    let mut src = File::open(path).map_err(io_error)?;
+    let mut dst = tempfile::NamedTempFile::new().map_err(io_error)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; CHUNK];
+    loop {
+        let read = src.read(&mut buffer).map_err(io_error)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        dst.write_all(&buffer[..read]).map_err(io_error)?;
+    }
+    dst.flush().map_err(io_error)?;
+    Ok((dst, digest_of(hasher)))
 }
 
 /// Reads the input at `path` once. The digest is the plain SHA-256 of a file (an archive or
@@ -276,7 +334,17 @@ pub struct InputSurvey {
 /// `[[name, "sha256:…"], …]` of its documents in name order. With `ecosystems`, the readable
 /// documents are also parsed for the P0 ecosystems they name.
 pub fn survey(path: &Path, ecosystems: bool) -> Result<InputSurvey, InputError> {
+    survey_with_digest(path, ecosystems, None)
+}
+
+/// [`survey`] reusing an already computed SHA-256 for single-file snapshots (m6).
+pub(crate) fn survey_with_digest(
+    path: &Path,
+    ecosystems: bool,
+    known_sha256: Option<Digest32>,
+) -> Result<InputSurvey, InputError> {
     let mut found = BTreeSet::new();
+    let mut file_digests = BTreeMap::new();
     let mut note = |bytes: &[u8]| {
         if ecosystems && let Ok(record) = OsvRecord::from_json(bytes) {
             for entry in &record.affected {
@@ -292,40 +360,58 @@ pub fn survey(path: &Path, ecosystems: bool) -> Result<InputSurvey, InputError> 
     };
     let metadata = std::fs::metadata(path).map_err(io_error)?;
     let sha256 = if metadata.is_dir() {
-        survey_directory(path, &mut note)?
+        survey_directory(path, &mut file_digests, &mut note)?
     } else if is_zip(path)? {
-        survey_archive(path, ecosystems, &mut note)?
+        if let (false, Some(digest)) = (ecosystems, known_sha256) {
+            digest
+        } else {
+            survey_archive(path, ecosystems, known_sha256, &mut note)?
+        }
+    } else if let (false, Some(digest)) = (ecosystems, known_sha256) {
+        digest
     } else {
         let (digest, content) = read_hashing(File::open(path).map_err(io_error)?)?;
         if let Ok(bytes) = &content {
             note(bytes);
         }
-        digest
+        known_sha256.unwrap_or(digest)
     };
     Ok(InputSurvey {
         sha256,
         ecosystems: found,
+        file_digests,
     })
 }
 
-fn survey_directory(path: &Path, note: &mut impl FnMut(&[u8])) -> Result<Digest32, InputError> {
+fn survey_directory(
+    path: &Path,
+    file_digests: &mut BTreeMap<String, String>,
+    note: &mut impl FnMut(&[u8]),
+) -> Result<Digest32, InputError> {
     let mut files = Vec::new();
     walk(path, path, &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     // The canonical JSON of the list, streamed: "[" entry ("," entry)* "]".
     let mut hasher = Sha256::new();
     hasher.update(b"[");
-    for (position, (name, file)) in files.iter().enumerate() {
-        let content = File::open(file)
-            .map_err(|error| DocumentError::Unreadable(error.to_string()))
-            .and_then(read_capped);
-        let digest = match &content {
-            Ok(bytes) => {
-                note(bytes);
-                sha256(bytes).to_string()
+    for (position, (name, loc)) in files.into_iter().enumerate() {
+        let digest = match loc {
+            Location::Path(file) => {
+                let content = File::open(&file)
+                    .map_err(|error| DocumentError::Unreadable(error.to_string()))
+                    .and_then(read_capped);
+                match &content {
+                    Ok(bytes) => {
+                        note(bytes);
+                        sha256(bytes).to_string()
+                    }
+                    Err(error) => format!("unreadable:{error}"),
+                }
             }
-            Err(error) => format!("unreadable:{error}"),
+            Location::Unreadable(error) => format!("unreadable:{error}"),
+            Location::Entry(_) => continue,
         };
+        file_digests.insert(name.clone(), digest.clone());
         let entry = to_canonical_value_bytes(&json!([name, digest]))
             .map_err(|error| InputError::Io(error.to_string()))?;
         if position > 0 {
@@ -340,10 +426,34 @@ fn survey_directory(path: &Path, note: &mut impl FnMut(&[u8])) -> Result<Digest3
 fn survey_archive(
     path: &Path,
     ecosystems: bool,
+    known_sha256: Option<Digest32>,
     note: &mut impl FnMut(&[u8]),
 ) -> Result<Digest32, InputError> {
     if !ecosystems {
-        return hash_file(File::open(path).map_err(io_error)?);
+        return match known_sha256 {
+            Some(digest) => Ok(digest),
+            None => hash_file(File::open(path).map_err(io_error)?),
+        };
+    }
+    if let Some(digest) = known_sha256 {
+        let mut archive =
+            zip::ZipArchive::new(File::open(path).map_err(io_error)?).map_err(archive_error)?;
+        if archive.len() > MAX_DOCUMENTS {
+            return Err(InputError::TooManyDocuments);
+        }
+        for index in 0..archive.len() {
+            let entry = archive.by_index(index).map_err(archive_error)?;
+            let is_symlink = entry
+                .unix_mode()
+                .is_some_and(|mode| (mode & 0o170000) == 0o120000);
+            let json = !entry.is_dir()
+                && !is_symlink
+                && entry.name().is_ok_and(|name| is_json_name(&name));
+            if json && let Ok(bytes) = read_capped(entry) {
+                note(&bytes);
+            }
+        }
+        return Ok(digest);
     }
     let (file, streaming) = HashingFile::open(path)?;
     let mut archive = zip::ZipArchive::new(file).map_err(archive_error)?;
@@ -354,7 +464,11 @@ fn survey_archive(
     // Archive order, so the reads move forward through the file.
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(archive_error)?;
-        let json = !entry.is_dir() && entry.name().is_ok_and(|name| is_json_name(&name));
+        let is_symlink = entry
+            .unix_mode()
+            .is_some_and(|mode| (mode & 0o170000) == 0o120000);
+        let json =
+            !entry.is_dir() && !is_symlink && entry.name().is_ok_and(|name| is_json_name(&name));
         if json && let Ok(bytes) = read_capped(entry) {
             note(&bytes);
         }
@@ -579,8 +693,9 @@ mod tests {
         std::fs::write(dir.path().join("readme.txt"), b"x").unwrap();
         let docs = collect(dir.path());
         let names: Vec<&str> = docs.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["a.json", "b.json", "sub/c.json"]);
+        assert_eq!(names, ["a.json", "b.json", "readme.txt", "sub/c.json"]);
         assert_eq!(docs[0].1, Ok(b"[]".to_vec()));
+        assert!(matches!(docs[2].1, Err(DocumentError::Unreadable(_))));
     }
 
     #[test]
@@ -599,8 +714,9 @@ mod tests {
         );
         let docs = collect(&path);
         let names: Vec<&str> = docs.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["GHSA-1.json", "z.json"]);
+        assert_eq!(names, ["GHSA-1.json", "notes.md", "z.json"]);
         assert_eq!(docs[0].1, Ok(b"[1]".to_vec()));
+        assert!(matches!(docs[1].1, Err(DocumentError::Unreadable(_))));
     }
 
     #[test]

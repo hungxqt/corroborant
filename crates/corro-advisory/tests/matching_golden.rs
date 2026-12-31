@@ -128,3 +128,41 @@ fn coverage_is_never_clean_without_a_catalogue_or_with_undecided_pairs() {
     let component = purl(Ecosystem::Go, "example.com/mod", "v1.4.1");
     assert!(undecided_gaps(&match_component(&component, &records)).is_empty());
 }
+
+#[test]
+fn newer_revision_cvss_correction_takes_effect_for_its_record() {
+    // m3: r1 scored 9.3 v4.0, r2 lowered it to 4.8 v3.1.
+    let records = fixtures();
+    let component = purl(Ecosystem::Npm, "left-widget", "1.8.0");
+    let matches = match_component(&component, &records);
+    assert_eq!(matches.len(), 1);
+    let cvss = matches[0].cvss().unwrap();
+    assert_eq!(cvss.rating.score.tenths(), 48);
+    assert_eq!(cvss.rating.version.as_str(), "3.1");
+    assert_eq!(cvss.modified.to_string(), "2026-06-10T00:00:00.000000Z");
+}
+
+#[test]
+fn adding_a_cve_alias_in_a_later_revision_changes_the_winner_today() {
+    // m2 (owner decision pending, INV-16 vs INV-20): documents current prefix-rank behaviour.
+    let r1 = OsvRecord::from_json(
+        br#"{"id":"GHSA-test-0001-0001","modified":"2026-01-01T00:00:00Z",
+             "affected":[{"package":{"ecosystem":"npm","name":"x"},"versions":["1.0.0"]}]}"#,
+    )
+    .unwrap();
+    let r2 = OsvRecord::from_json(
+        br#"{"id":"GHSA-test-0001-0001","modified":"2026-02-01T00:00:00Z",
+             "aliases":["CVE-2026-4242"],
+             "affected":[{"package":{"ecosystem":"npm","name":"x"},"versions":["1.0.0"]}]}"#,
+    )
+    .unwrap();
+    let component = purl(Ecosystem::Npm, "x", "1.0.0");
+    assert_eq!(
+        match_component(&component, [&r1])[0].winner_id(),
+        "GHSA-test-0001-0001"
+    );
+    assert_eq!(
+        match_component(&component, [&r1, &r2])[0].winner_id(),
+        "CVE-2026-4242"
+    );
+}

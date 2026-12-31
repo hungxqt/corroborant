@@ -334,6 +334,14 @@ impl CatalogueStore for Interrupted<'_> {
             }
         }
     }
+
+    fn append_import_audit(
+        &self,
+        boundary: &BoundaryId,
+        audit: AuditDraft,
+    ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send {
+        self.inner.append_audit(boundary, audit)
+    }
 }
 
 #[tokio::test]

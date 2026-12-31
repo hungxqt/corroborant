@@ -15,7 +15,8 @@ use corro_model::{Ecosystem, redact_url};
 use corro_store::Store;
 
 use crate::catalogue::{
-    CatalogueError, ImportContext, ImportOutcome, import_epss, import_kev, import_osv,
+    CatalogueError, EPSS_SOURCE, ImportContext, ImportOutcome, KEV_SOURCE, import_epss, import_kev,
+    import_osv_snapshot, osv_source_id, record_sync_failure,
 };
 use crate::osv_ecosystem;
 
@@ -98,16 +99,20 @@ impl SyncClient {
         // keeps ring so that builds need no CMake or NASM (plan §5.2).
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let inner = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .https_only(!allow_loopback_http)
             .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(30 * 60))
-            .build()
-            .map_err(|error| SyncError::Http {
-                url: String::new(),
-                message: error.to_string(),
-            })?;
+            .read_timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(30 * 60));
+        if allow_loopback_http {
+            // m11: a loopback test client must never follow a redirect onto plain HTTP elsewhere.
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        let inner = builder.build().map_err(|error| SyncError::Http {
+            url: String::new(),
+            message: error.to_string(),
+        })?;
         Ok(Self {
             inner,
             allow_loopback_http,
@@ -178,6 +183,18 @@ pub fn osv_archive_url(base: &str, ecosystem: Ecosystem) -> String {
     )
 }
 
+fn sync_failure_code(error: &SyncError) -> &'static str {
+    match error {
+        SyncError::NotHttps(_) => "not-https",
+        SyncError::Http { .. } => "download-failed",
+        SyncError::Status { .. } => "download-status",
+        SyncError::TooLarge { .. } => "download-too-large",
+        SyncError::Io(_) => "download-io",
+        SyncError::NotArchive { .. } => "not-archive",
+        SyncError::Catalogue(_) => "import-failed",
+    }
+}
+
 /// Downloads the OSV archive of `ecosystem` into a temporary file under `work_dir`, then imports
 /// it into the source `osv-<type>`.
 pub async fn sync_osv<S: Store>(
@@ -188,29 +205,114 @@ pub async fn sync_osv<S: Store>(
     work_dir: &Path,
 ) -> Result<ImportOutcome, SyncError> {
     let io = |error: std::io::Error| SyncError::Io(error.to_string());
-    let mut file = tempfile::Builder::new()
-        .prefix("osv-")
-        .suffix(".zip")
-        .tempfile_in(work_dir)
-        .map_err(io)?;
+    let work = work_dir.to_path_buf();
+    let temp = tokio::task::spawn_blocking(move || {
+        tempfile::Builder::new()
+            .prefix("osv-")
+            .suffix(".zip")
+            .tempfile_in(&work)
+    })
+    .await
+    .map_err(|error| SyncError::Io(error.to_string()))?
+    .map_err(io)?;
     let url = osv_archive_url(base_url, ecosystem);
-    client
-        .fetch(&url, MAX_OSV_ARCHIVE_BYTES, |chunk| {
-            file.write_all(chunk)
-                .map_err(|error| SyncError::Io(error.to_string()))
-        })
-        .await?;
-    file.flush().map_err(io)?;
-    // B1: reject non-archive responses (such as an HTML 200 page) before importing.
-    let mut magic = [0_u8; 2];
-    let mut check = std::fs::File::open(file.path()).map_err(io)?;
-    let read = std::io::Read::read(&mut check, &mut magic).map_err(io)?;
-    if read < 2 || magic != *b"PK" {
-        return Err(SyncError::NotArchive {
-            url: redact_url(&url),
-        });
+    let shown = redact_url(&url);
+    let source_id = osv_source_id(ecosystem);
+    let mut writer = temp.reopen().map_err(io)?;
+    client.check_url(&url).inspect_err(|_| {})?;
+    let http = |error: reqwest::Error| SyncError::Http {
+        url: shown.clone(),
+        message: error.without_url().to_string(),
+    };
+    let send = client.inner.get(&url).send().await.map_err(http);
+    let mut response = match send {
+        Ok(resp) => resp,
+        Err(err) => {
+            record_sync_failure(context, &source_id, sync_failure_code(&err), &shown, None).await;
+            return Err(err);
+        }
+    };
+    let status = response.status().as_u16();
+    if status != 200 {
+        let err = SyncError::Status {
+            url: shown.clone(),
+            status,
+        };
+        record_sync_failure(context, &source_id, sync_failure_code(&err), &shown, None).await;
+        return Err(err);
     }
-    Ok(import_osv(context, Some(ecosystem), file.path()).await?)
+    let mut total: u64 = 0;
+    let mut head = Vec::with_capacity(2);
+    loop {
+        let next = match response.chunk().await.map_err(http) {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                record_sync_failure(context, &source_id, sync_failure_code(&err), &shown, None)
+                    .await;
+                return Err(err);
+            }
+        };
+        let Some(chunk) = next else { break };
+        total = total.saturating_add(chunk.len() as u64);
+        if total > MAX_OSV_ARCHIVE_BYTES {
+            let err = SyncError::TooLarge {
+                url: shown.clone(),
+                limit: MAX_OSV_ARCHIVE_BYTES,
+            };
+            record_sync_failure(context, &source_id, sync_failure_code(&err), &shown, None).await;
+            return Err(err);
+        }
+        if head.len() < 2 {
+            let take = (2 - head.len()).min(chunk.len());
+            head.extend_from_slice(&chunk[..take]);
+        }
+        let bytes = chunk.to_vec();
+        writer = tokio::task::spawn_blocking(move || -> Result<std::fs::File, SyncError> {
+            writer
+                .write_all(&bytes)
+                .map_err(|error| SyncError::Io(error.to_string()))?;
+            Ok(writer)
+        })
+        .await
+        .map_err(|error| SyncError::Io(error.to_string()))??;
+    }
+    let check_path = temp.path().to_path_buf();
+    let digest = tokio::task::spawn_blocking(
+        move || -> Result<(bool, corro_model::Digest32), SyncError> {
+            writer.flush().map_err(io)?;
+            let mut check = std::fs::File::open(&check_path).map_err(io)?;
+            let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+            let mut buf = vec![0_u8; 64 * 1024];
+            loop {
+                let read = std::io::Read::read(&mut check, &mut buf).map_err(io)?;
+                if read == 0 {
+                    break;
+                }
+                sha2::Digest::update(&mut hasher, &buf[..read]);
+            }
+            let mut out = [0_u8; 32];
+            out.copy_from_slice(&sha2::Digest::finalize(hasher)[..]);
+            Ok((
+                head.as_slice() == b"PK",
+                corro_model::Digest32::from_bytes(out),
+            ))
+        },
+    )
+    .await
+    .map_err(|error| SyncError::Io(error.to_string()))??;
+    if !digest.0 {
+        let err = SyncError::NotArchive { url: shown.clone() };
+        record_sync_failure(
+            context,
+            &source_id,
+            sync_failure_code(&err),
+            &shown,
+            Some(digest.1),
+        )
+        .await;
+        return Err(err);
+    }
+    Ok(import_osv_snapshot(context, Some(ecosystem), temp.path()).await?)
 }
 
 /// Downloads and imports the KEV catalogue.
@@ -219,7 +321,20 @@ pub async fn sync_kev<S: Store>(
     client: &SyncClient,
     url: &str,
 ) -> Result<ImportOutcome, SyncError> {
-    let bytes = client.fetch_bytes(url, MAX_KEV_BYTES).await?;
+    let bytes = match client.fetch_bytes(url, MAX_KEV_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            record_sync_failure(
+                context,
+                KEV_SOURCE,
+                sync_failure_code(&err),
+                &redact_url(url),
+                None,
+            )
+            .await;
+            return Err(err);
+        }
+    };
     Ok(import_kev(context, &bytes).await?)
 }
 
@@ -229,7 +344,20 @@ pub async fn sync_epss<S: Store>(
     client: &SyncClient,
     url: &str,
 ) -> Result<ImportOutcome, SyncError> {
-    let bytes = client.fetch_bytes(url, MAX_EPSS_BYTES).await?;
+    let bytes = match client.fetch_bytes(url, MAX_EPSS_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            record_sync_failure(
+                context,
+                EPSS_SOURCE,
+                sync_failure_code(&err),
+                &redact_url(url),
+                None,
+            )
+            .await;
+            return Err(err);
+        }
+    };
     Ok(import_epss(context, &bytes).await?)
 }
 

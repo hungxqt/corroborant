@@ -23,7 +23,7 @@ use corro_model::risk_order::{CatalogueState, Catalogues};
 use corro_model::{AuditDraft, AuditOutcome, BoundaryId, Ecosystem, PrincipalId, Purl};
 use corro_store::{
     AdvisorySourceKind, AdvisorySourceRecord, BoundaryRecord, PrincipalKind, PrincipalRecord,
-    SourceState as StoredSourceState, Store, SyncStatus, UnitOfWork, Write,
+    SourceState as StoredSourceState, Store, StoreError, SyncStatus, UnitOfWork, Write,
 };
 use corro_store_sqlite::SqliteStore;
 use corro_testkit::at_seconds;
@@ -238,7 +238,11 @@ async fn a_disabled_source_refuses_the_import_and_nothing_is_written() {
             SourceState::Disabled
         )))
     );
-    assert_eq!(f.audit_seq().await, seq);
+    // m12: the refusal is audited while no sync run or revision is written.
+    assert_eq!(f.audit_seq().await, seq + 1);
+    let audit = f.store.audit_links(&f.boundary, seq + 1, 1).await.unwrap();
+    assert_eq!(audit[0].outcome, AuditOutcome::Refused);
+    assert_eq!(audit[0].reason.as_deref(), Some("source-not-live"));
     let status = f.store.catalogue_status(&f.boundary).await.unwrap();
     assert!(status.iter().all(|s| s.latest_sync.is_none()));
     assert!(
@@ -526,4 +530,81 @@ CVE-2026-9999,0.02000,0.20000\n";
             .is_none(),
         "an older EPSS feed must not insert rows either"
     );
+}
+
+#[tokio::test]
+async fn concurrent_imports_preserve_monotonic_revisions() {
+    // m5: r1 and r2 imported concurrently never leave r1 stored once r2 landed.
+    let f = Fixture::new().await;
+    let older = test_path("fixtures/osv/GHSA-bbbb-0002-0002.r1.json");
+    let newer = test_path("fixtures/osv/GHSA-bbbb-0002-0002.r2.json");
+    let ctx_a = f.context(10);
+    let ctx_b = f.context(11);
+    let (a, b) = tokio::join!(
+        import_osv(&ctx_a, Some(Ecosystem::Npm), &newer),
+        import_osv(&ctx_b, Some(Ecosystem::Npm), &older),
+    );
+    assert!(a.is_ok() || b.is_ok(), "at least one import succeeds");
+    let revisions = f
+        .store
+        .advisory_revisions(&f.boundary, "GHSA-bbbb-0002-0002")
+        .await
+        .unwrap();
+    assert!(
+        revisions
+            .iter()
+            .any(|r| r.modified.to_string().starts_with("2026-06-10")),
+        "newer revision must be stored: {revisions:?}"
+    );
+    // If either call failed, it must only be a monotonic rejection or concurrent conflict.
+    for res in [a, b] {
+        if let Err(err) = res {
+            assert!(
+                matches!(
+                    err,
+                    CatalogueError::Store(StoreError::Rejected(_) | StoreError::Conflict { .. })
+                ),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn partial_documents_and_non_json_entries_are_disclosed_as_partial() {
+    let f = Fixture::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    // m7: valid entry survives alongside a malformed entry and a free-form float.
+    std::fs::write(
+        dir.path().join("a.json"),
+        br#"{
+            "id": "GHSA-part-0002-0002",
+            "modified": "2026-06-01T00:00:00Z",
+            "database_specific": {"cvss": 7.5},
+            "affected": [
+                {"package": {"ecosystem": "npm", "name": ""}, "versions": ["1.0.0"]},
+                {"package": {"ecosystem": "npm", "name": "kept-pkg"}, "versions": ["1.0.0"]}
+            ]
+        }"#,
+    )
+    .unwrap();
+    // m8: non-.json file is counted as quarantined rather than silently ignored.
+    std::fs::write(dir.path().join("NOTES.TXT"), b"left out").unwrap();
+    let outcome = import_osv(&f.context(10), Some(Ecosystem::Npm), dir.path())
+        .await
+        .unwrap();
+    assert_eq!(outcome.sync_run.processed, 1);
+    assert_eq!(outcome.sync_run.quarantined, 1);
+    assert_eq!(outcome.sync_run.status, SyncStatus::Partial);
+    let stored = match_stored(
+        &f.store,
+        &f.boundary,
+        &purl(Ecosystem::Npm, "kept-pkg", "1.0.0"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 1);
+    let links = f.store.audit_links(&f.boundary, 2, 10).await.unwrap();
+    let details = &links.last().unwrap().details;
+    assert_eq!(details["partial_documents"], 1);
 }

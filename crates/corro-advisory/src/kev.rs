@@ -6,10 +6,12 @@
 
 use std::collections::BTreeMap;
 
+use corro_model::UtcTimestamp;
 use corro_model::risk_order::{CatalogueState, KevListing};
 use serde::Deserialize;
 
 use crate::date::{IsoDate, is_cve_id};
+use crate::document::parse_strict_json;
 
 /// One KEV entry.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,6 +27,8 @@ pub struct KevEntry {
 pub struct KevCatalogue {
     /// The `catalogVersion` field.
     pub catalog_version: String,
+    /// The `dateReleased` timestamp, when present.
+    pub date_released: Option<UtcTimestamp>,
     /// Valid entries, one per CVE, ordered by CVE identifier.
     pub entries: Vec<KevEntry>,
     /// Malformed entries that were dropped.
@@ -53,14 +57,18 @@ impl KevCatalogue {
             })
     }
 
+    /// When `count` is present and disagrees with the entries read, returns `(declared, read)`.
+    pub fn count_mismatch(&self) -> Option<(u64, u64)> {
+        let read = u64::try_from(self.entries.len() + self.skipped + self.quarantined).ok()?;
+        self.declared_count
+            .filter(|declared| *declared != read)
+            .map(|declared| (declared, read))
+    }
+
     /// Whether every listed entry was loaded: nothing quarantined, and the declared count (when
     /// present) matches the number of entries read (INV-22).
     pub fn is_complete(&self) -> bool {
-        let read = self.entries.len() + self.skipped + self.quarantined;
-        self.quarantined == 0
-            && self
-                .declared_count
-                .is_none_or(|count| u64::try_from(read).is_ok_and(|read| read == count))
+        self.quarantined == 0 && self.count_mismatch().is_none()
     }
 }
 
@@ -73,25 +81,36 @@ pub enum KevError {
     /// `catalogVersion` is missing or empty.
     #[error("the KEV catalogue has no catalogVersion")]
     MissingVersion,
+    /// `dateReleased` is present but not a valid RFC 3339 timestamp.
+    #[error("the KEV catalogue has an invalid dateReleased")]
+    InvalidDateReleased,
 }
 
 #[derive(Deserialize)]
 struct RawCatalogue {
     #[serde(rename = "catalogVersion", default)]
     catalog_version: Option<String>,
+    #[serde(rename = "dateReleased", default)]
+    date_released: Option<String>,
     #[serde(default)]
     count: Option<u64>,
     vulnerabilities: Vec<serde_json::Value>,
 }
 
-/// Parses a KEV JSON document.
+/// Parses a KEV JSON document strictly (rejecting duplicate member names and trailing bytes).
 pub fn parse_kev(bytes: &[u8]) -> Result<KevCatalogue, KevError> {
+    let value = parse_strict_json(bytes).map_err(KevError::Json)?;
     let raw: RawCatalogue =
-        serde_json::from_slice(bytes).map_err(|error| KevError::Json(error.to_string()))?;
+        serde_json::from_value(value).map_err(|error| KevError::Json(error.to_string()))?;
     let catalog_version = raw
         .catalog_version
         .filter(|version| !version.is_empty())
         .ok_or(KevError::MissingVersion)?;
+    let date_released = raw
+        .date_released
+        .as_deref()
+        .map(|text| UtcTimestamp::parse_lenient(text).map_err(|_| KevError::InvalidDateReleased))
+        .transpose()?;
     let mut entries: BTreeMap<String, IsoDate> = BTreeMap::new();
     let (mut quarantined, mut skipped) = (0, 0);
     for value in &raw.vulnerabilities {
@@ -116,6 +135,7 @@ pub fn parse_kev(bytes: &[u8]) -> Result<KevCatalogue, KevError> {
     }
     Ok(KevCatalogue {
         catalog_version,
+        date_released,
         entries: entries
             .into_iter()
             .map(|(cve_id, date_added)| KevEntry { cve_id, date_added })
@@ -198,5 +218,16 @@ mod tests {
             parse_kev(br#"{"vulnerabilities": []}"#),
             Err(KevError::MissingVersion)
         );
+    }
+
+    #[test]
+    fn duplicate_member_names_are_rejected_and_shortfall_is_reported() {
+        let dup = br#"{"catalogVersion": "2026.12.29", "count": 1,
+            "vulnerabilities": [{"cveID": "CVE-2021-44228", "cveID": "CVE-2014-0160", "dateAdded": "2021-12-10"}]}"#;
+        assert!(matches!(parse_kev(dup), Err(KevError::Json(_))));
+        let short = br#"{"catalogVersion": "2026.12.29", "count": 3,
+            "vulnerabilities": [{"cveID": "CVE-2021-44228", "dateAdded": "2021-12-10"}]}"#;
+        let catalogue = parse_kev(short).unwrap();
+        assert_eq!(catalogue.count_mismatch(), Some((3, 1)));
     }
 }
