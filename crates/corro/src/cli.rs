@@ -412,7 +412,10 @@ fn render_arg_name(arg: &clap::Arg) -> String {
         let name = arg
             .get_value_names()
             .and_then(|names| names.first())
-            .map_or_else(|| arg.get_id().as_str().to_ascii_uppercase(), |n| n.as_str().to_owned());
+            .map_or_else(
+                || arg.get_id().as_str().to_ascii_uppercase(),
+                |n| n.as_str().to_owned(),
+            );
         return format!("`<{name}>`");
     }
     let mut parts = Vec::new();

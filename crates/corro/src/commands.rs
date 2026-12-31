@@ -31,8 +31,7 @@ use crate::context::{
     check_retention, check_retention_floors_only, kernel_error, load_anchor, load_config,
     load_identity, now_utc, open_store, refused, resolve_data_dir, resolve_engagement,
     resolve_profile, resolve_report_format, resolve_run, threshold_to_severity,
-    verify_evidence_or_exit6, warn_missing_catalogues,
-    write_current_engagement, write_output,
+    verify_evidence_or_exit6, warn_missing_catalogues, write_current_engagement, write_output,
 };
 use crate::exit::Exit;
 use crate::gate::{GateCondition, evaluate_gate, exit_for_outcome};

@@ -392,11 +392,20 @@ fn credentials_and_env_secrets_never_leak_into_store_logs_sbom_or_sarif() {
     }
 
     let sbom_text = fs::read_to_string(&cdx17).unwrap();
-    assert!(sbom_text.contains("left-widget"), "SBOM missing left-widget");
-    assert!(sbom_text.contains("acme-parser"), "SBOM missing acme-parser");
+    assert!(
+        sbom_text.contains("left-widget"),
+        "SBOM missing left-widget"
+    );
+    assert!(
+        sbom_text.contains("acme-parser"),
+        "SBOM missing acme-parser"
+    );
     let sarif: Value = serde_json::from_slice(&fs::read(&findings_sarif).unwrap()).unwrap();
     let results = sarif["runs"][0]["results"].as_array().unwrap();
-    assert!(!results.is_empty(), "expected SARIF results to be non-empty");
+    assert!(
+        !results.is_empty(),
+        "expected SARIF results to be non-empty"
+    );
 
     for sub in [["evidence", "verify"], ["audit", "verify"]] {
         let out = run_corro(&["--config", cfg.to_str().unwrap(), sub[0], sub[1]]);
@@ -569,8 +578,14 @@ fn real_wasm_scan_never_leaks_credentials_or_env_secrets() {
     }
 
     let sbom_text = fs::read_to_string(&cdx).unwrap();
-    assert!(sbom_text.contains("left-widget"), "SBOM missing left-widget");
-    assert!(sbom_text.contains("acme-parser"), "SBOM missing acme-parser");
+    assert!(
+        sbom_text.contains("left-widget"),
+        "SBOM missing left-widget"
+    );
+    assert!(
+        sbom_text.contains("acme-parser"),
+        "SBOM missing acme-parser"
+    );
 
     assert_dir_clean(&data_dir);
     assert_dir_clean(&exports);
