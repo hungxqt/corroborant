@@ -809,31 +809,89 @@ async fn terminal_runs_not_rewritten<S: Store>(store: &S) -> CaseResult {
     )
     .await
     .map_err(show)?;
-    let open = open_sync_run(&b, "osv-npm", "input-1")?;
+    let open = SyncRunRecord {
+        status: SyncStatus::Partial,
+        ..open_sync_run(&b, "osv-npm", "input-1")?
+    };
     commit_one(store, &b, Write::PutSyncRun(open.clone()), 20)
         .await
         .map_err(show)?;
+    let advanced = SyncRunRecord {
+        processed: 5,
+        quarantined: 1,
+        ..open.clone()
+    };
+    commit_one(store, &b, Write::AdvanceSyncRun(advanced.clone()), 21)
+        .await
+        .map_err(show)?;
+    let stored = store.sync_run(&b, &open.id).await.map_err(show)?;
+    ensure!(
+        stored.as_ref() == Some(&advanced),
+        "advancing an open sync run gave {stored:?}"
+    );
+    let regress = SyncRunRecord {
+        processed: 4,
+        ..advanced.clone()
+    };
+    let regressed = commit_one(store, &b, Write::AdvanceSyncRun(regress), 21).await;
+    ensure!(
+        matches!(regressed, Err(StoreError::Rejected(_))),
+        "decreasing sync run counts gave {regressed:?}"
+    );
+    let with_end = SyncRunRecord {
+        finished_at: Some(at(21)),
+        ..advanced.clone()
+    };
+    let ended_advance = commit_one(store, &b, Write::AdvanceSyncRun(with_end), 21).await;
+    ensure!(
+        matches!(ended_advance, Err(StoreError::Rejected(_))),
+        "advancing with finished_at gave {ended_advance:?}"
+    );
+    let wrong_status = SyncRunRecord {
+        status: SyncStatus::Complete,
+        ..advanced.clone()
+    };
+    let bad_status = commit_one(store, &b, Write::AdvanceSyncRun(wrong_status), 21).await;
+    ensure!(
+        matches!(bad_status, Err(StoreError::Rejected(_))),
+        "advancing with complete status gave {bad_status:?}"
+    );
     let finished = SyncRunRecord {
         status: SyncStatus::Partial,
         processed: 10,
         quarantined: 2,
-        finished_at: Some(at(21)),
+        finished_at: Some(at(22)),
         ..open.clone()
     };
-    commit_one(store, &b, Write::FinishSyncRun(finished.clone()), 21)
+    commit_one(store, &b, Write::FinishSyncRun(finished.clone()), 22)
         .await
         .map_err(show)?;
+    let advance_after_finish = commit_one(
+        store,
+        &b,
+        Write::AdvanceSyncRun(SyncRunRecord {
+            processed: 11,
+            finished_at: None,
+            ..finished.clone()
+        }),
+        23,
+    )
+    .await;
+    ensure!(
+        matches!(advance_after_finish, Err(StoreError::Conflict { .. })),
+        "advancing a finished sync run gave {advance_after_finish:?}"
+    );
     let honest_looking = SyncRunRecord {
         status: SyncStatus::Complete,
         quarantined: 0,
         ..finished.clone()
     };
-    let refinish = commit_one(store, &b, Write::FinishSyncRun(honest_looking.clone()), 22).await;
+    let refinish = commit_one(store, &b, Write::FinishSyncRun(honest_looking.clone()), 23).await;
     ensure!(
         matches!(refinish, Err(StoreError::Conflict { .. })),
         "finishing a sync run again gave {refinish:?}"
     );
-    let recreate = commit_one(store, &b, Write::PutSyncRun(honest_looking), 23).await;
+    let recreate = commit_one(store, &b, Write::PutSyncRun(honest_looking), 24).await;
     ensure!(
         matches!(recreate, Err(StoreError::Conflict { .. })),
         "re-creating a sync run gave {recreate:?}"

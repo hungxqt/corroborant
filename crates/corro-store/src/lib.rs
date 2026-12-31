@@ -180,6 +180,13 @@ pub enum Write {
     /// [`StoreError::Conflict`]. A run created without `finished_at` is open;
     /// its status and counts are provisional until [`Write::FinishSyncRun`].
     PutSyncRun(SyncRunRecord),
+    /// Advances the counts of an open sync run monotonically while a batched
+    /// import is still running. `finished_at` must be `None` and `status` must
+    /// be [`SyncStatus::Partial`]; identity fields must match the stored run
+    /// (else [`StoreError::Integrity`]); decreasing any count is
+    /// [`StoreError::Rejected`]; a run that already ended is a
+    /// [`StoreError::Conflict`].
+    AdvanceSyncRun(SyncRunRecord),
     /// Ends an open sync run with its final status and counts (INV-22).
     /// `finished_at` must be set; the source, input hash and start time must
     /// equal the stored run's (else [`StoreError::Integrity`]). A run that

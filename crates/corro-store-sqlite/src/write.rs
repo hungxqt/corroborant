@@ -5,7 +5,7 @@ use corro_model::{
 };
 use corro_store::{
     AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, ScanStatus, StoreError,
-    StoreResult, SyncRunRecord, Write,
+    StoreResult, SyncRunRecord, SyncStatus, Write,
 };
 use sqlx::sqlite::SqliteConnection;
 
@@ -661,6 +661,7 @@ pub(crate) async fn apply(
             })?;
             unit.created_sync_runs.push(run.id);
         }
+        Write::AdvanceSyncRun(run) => advance_sync_run(conn, boundary, run).await?,
         Write::FinishSyncRun(run) => finish_sync_run(conn, boundary, run).await?,
         Write::EnqueueJob(job) => {
             require_jcs("job idempotency key", &job.idempotency_key)?;
@@ -922,6 +923,64 @@ async fn finish_scan_run(
     .bind(run.finished_at.map(|t| t.to_string()))
     .bind(run.run_manifest_sha256.map(|d| d.to_string()))
     .bind(run.coverage_status.map(|c| c.as_str()))
+    .bind(boundary.as_str())
+    .bind(run.id.as_str())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn advance_sync_run(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    run: SyncRunRecord,
+) -> StoreResult<()> {
+    let entity = format!("sync run {}", run.id);
+    if run.finished_at.is_some() {
+        return Err(rejected(format!(
+            "{entity} advance must not set finished_at"
+        )));
+    }
+    if run.status != SyncStatus::Partial {
+        return Err(rejected(format!(
+            "{entity} advance must keep status partial"
+        )));
+    }
+    let stored = read::sync_run_in(&mut *conn, boundary, &run.id)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(entity.clone()))?;
+    if (&stored.source_id, stored.input_sha256, stored.started_at)
+        != (&run.source_id, run.input_sha256, run.started_at)
+    {
+        return Err(StoreError::Integrity(format!(
+            "{entity} cannot change its source, input or start time"
+        )));
+    }
+    if stored.finished_at.is_some() {
+        return Err(StoreError::Conflict {
+            entity,
+            expected: "open".to_owned(),
+            found: "finished".to_owned(),
+        });
+    }
+    if run.processed < stored.processed
+        || run.skipped < stored.skipped
+        || run.quarantined < stored.quarantined
+        || run.unattached < stored.unattached
+    {
+        return Err(rejected(format!(
+            "{entity} advance must not decrease counts"
+        )));
+    }
+    sqlx::query(
+        "UPDATE sync_run SET processed = ?, skipped = ?, quarantined = ?, unattached = ? \
+         WHERE boundary_id = ? AND id = ? AND finished_at IS NULL",
+    )
+    .bind(int(run.processed)?)
+    .bind(int(run.skipped)?)
+    .bind(int(run.quarantined)?)
+    .bind(int(run.unattached)?)
     .bind(boundary.as_str())
     .bind(run.id.as_str())
     .execute(conn)

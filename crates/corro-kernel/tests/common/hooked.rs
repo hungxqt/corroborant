@@ -12,10 +12,11 @@ use corro_model::{
 };
 use corro_store::{
     AdvisoryRevisionRecord, AdvisorySourceRecord, AffectedRevision, AupAcceptance, Blob,
-    BoundaryRecord, CommitReceipt, ComponentEdge, ComponentRecord, CoverageEntry, CredentialRecord,
-    EngagementRecord, EpssRecord, EvidenceCheckpoint, FindingRecord, JobRecord, KevRecord,
-    LegalHoldRecord, PrincipalRecord, ProducerManifestRecord, RankingRecord, RetentionPolicyRecord,
-    Role, ScanRunRecord, SourceStatus, Store, StoreError, StoreResult, SyncRunRecord, UnitOfWork,
+    BoundaryRecord, CatalogueVersions, CommitReceipt, ComponentEdge, ComponentRecord,
+    CoverageEntry, CredentialRecord, EngagementRecord, EpssRecord, EvidenceCheckpoint,
+    FindingRecord, JobRecord, KevEntry, KevRecord, LegalHoldRecord, PrincipalRecord,
+    ProducerManifestRecord, RankingRecord, RetentionPolicyRecord, RevisionHead, Role,
+    ScanRunRecord, SourceStatus, Store, StoreError, StoreResult, SyncRunRecord, UnitOfWork,
     VulnMatch, Write,
 };
 
@@ -265,6 +266,22 @@ impl<S: Store> Store for Hooked<S> {
 
     async fn kev(&self, b: &BoundaryId, cve: &str) -> StoreResult<Option<KevRecord>> {
         self.inner.kev(b, cve).await
+    }
+
+    async fn kev_entries(&self, b: &BoundaryId) -> StoreResult<Vec<KevEntry>> {
+        self.inner.kev_entries(b).await
+    }
+
+    async fn catalogue_versions(&self, b: &BoundaryId) -> StoreResult<CatalogueVersions> {
+        self.inner.catalogue_versions(b).await
+    }
+
+    async fn newest_revisions(
+        &self,
+        b: &BoundaryId,
+        source_id: &str,
+    ) -> StoreResult<Vec<RevisionHead>> {
+        self.inner.newest_revisions(b, source_id).await
     }
 
     async fn epss(&self, b: &BoundaryId, cve: &str) -> StoreResult<Option<EpssRecord>> {
