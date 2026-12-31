@@ -115,12 +115,12 @@ pub trait EvidenceStore: Send + Sync {
 }
 
 impl<S: Store> EvidenceStore for S {
-    fn engagement_exists(
+    async fn engagement_exists(
         &self,
         boundary: &BoundaryId,
         engagement: &EngagementId,
-    ) -> impl Future<Output = StoreResult<bool>> + Send {
-        async move { Ok(self.get_engagement(boundary, engagement).await?.is_some()) }
+    ) -> StoreResult<bool> {
+        Ok(self.get_engagement(boundary, engagement).await?.is_some())
     }
 
     fn head(
