@@ -82,7 +82,9 @@ pub enum Write {
     },
     /// Stores a signed evidence checkpoint.
     PutEvidenceCheckpoint(EvidenceCheckpoint),
-    /// Stores a content-addressed blob (idempotent by BLAKE3).
+    /// Stores a content-addressed blob (idempotent by BLAKE3). Writing stored
+    /// content again keeps it for the longest-lived of its classes, counts its
+    /// retention from the latest write, and restores purged content.
     PutBlob(BlobWrite),
     /// Creates a scan run (insert only): a run with the same id, or the same
     /// engagement and ordinal, is a [`StoreError::Conflict`].
@@ -175,6 +177,8 @@ pub enum Write {
     /// Stores a legal hold.
     PutLegalHold(LegalHoldRecord),
     /// Removes a blob's content and keeps its hashes (retention purge).
+    /// Refused ([`StoreError::Rejected`]) for custody content, and for content
+    /// that an evidence link of a longer-lived class than the blob's names.
     PurgeBlobContent {
         /// The blob.
         blake3: Blake3Digest,
@@ -397,7 +401,8 @@ pub trait Store: Send + Sync {
         blake3: &Blake3Digest,
     ) -> impl Future<Output = StoreResult<Option<Blob>>> + Send;
 
-    /// Unpurged blobs of `class` written before `created_before`, by BLAKE3.
+    /// Unpurged blobs of `class` written before `created_before`, by BLAKE3;
+    /// content that an evidence link of a longer-lived class names is never due.
     fn retention_due(
         &self,
         boundary: &BoundaryId,

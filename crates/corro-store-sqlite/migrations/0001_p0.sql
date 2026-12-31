@@ -287,6 +287,8 @@ CREATE TABLE evidence_link (
     UNIQUE (boundary_id, engagement_id, idempotency_key)
 ) STRICT;
 
+CREATE INDEX evidence_link_by_content ON evidence_link (boundary_id, content_blake3);
+
 CREATE TABLE evidence_checkpoint (
     boundary_id    TEXT NOT NULL REFERENCES boundary (id),
     engagement_id  TEXT NOT NULL,

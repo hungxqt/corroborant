@@ -347,15 +347,22 @@ async fn blobs_are_content_addressed_and_purge_keeps_hashes() {
     assert_eq!(stored.sha256, raw.sha256);
     assert_eq!(stored.size, 19);
     assert_eq!(stored.purged_at, Some(at_seconds(20)));
-    // Re-putting purged content does not resurrect it.
-    commit(&f, Write::PutBlob(raw.clone())).await.unwrap();
-    let still = f
+    // Writing the content again (a new seal needs it) restores it, and its
+    // retention restarts from the new write.
+    let again = blob(b"raw analyzer output", RetentionClass::RawOutput, 30);
+    commit(&f, Write::PutBlob(again)).await.unwrap();
+    let restored = f
         .store
         .get_blob(&f.boundary, &raw.blake3)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(still.content, None);
+    assert_eq!(
+        restored.content.as_deref(),
+        Some(&b"raw analyzer output"[..])
+    );
+    assert_eq!(restored.purged_at, None);
+    assert_eq!(restored.created_at, at_seconds(30));
     let missing = commit(
         &f,
         Write::PurgeBlobContent {
@@ -365,6 +372,140 @@ async fn blobs_are_content_addressed_and_purge_keeps_hashes() {
     )
     .await;
     assert!(matches!(missing, Err(StoreError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn shared_content_keeps_its_longest_retention_class() {
+    let f = fixture().await;
+    let stored = |bytes: &'static [u8]| {
+        let blake3 = blob(bytes, RetentionClass::RawOutput, 0).blake3;
+        let store = f.store.clone();
+        let boundary = f.boundary.clone();
+        async move { store.get_blob(&boundary, &blake3).await.unwrap().unwrap() }
+    };
+    let purge = |bytes: &[u8]| Write::PurgeBlobContent {
+        blake3: blob(bytes, RetentionClass::RawOutput, 0).blake3,
+        at: at_seconds(500),
+    };
+    // Raw output first, then custody: custody wins and is never purged.
+    commit(
+        &f,
+        Write::PutBlob(blob(b"[]", RetentionClass::RawOutput, 10)),
+    )
+    .await
+    .unwrap();
+    commit(&f, Write::PutBlob(blob(b"[]", RetentionClass::Custody, 20)))
+        .await
+        .unwrap();
+    let shared = stored(b"[]").await;
+    assert_eq!(shared.retention_class, RetentionClass::Custody);
+    assert_eq!(shared.created_at, at_seconds(20));
+    // Custody first, then raw output: custody stays.
+    commit(&f, Write::PutBlob(blob(b"{}", RetentionClass::Custody, 10)))
+        .await
+        .unwrap();
+    commit(
+        &f,
+        Write::PutBlob(blob(b"{}", RetentionClass::RawOutput, 20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored(b"{}").await.retention_class, RetentionClass::Custody);
+    let due = f
+        .store
+        .retention_due(&f.boundary, RetentionClass::RawOutput, at_seconds(400))
+        .await
+        .unwrap();
+    assert!(due.is_empty(), "{due:?}");
+    for bytes in [&b"[]"[..], &b"{}"[..]] {
+        let refused = commit(&f, purge(bytes)).await;
+        assert!(
+            matches!(refused, Err(StoreError::Rejected(_))),
+            "{refused:?}"
+        );
+    }
+    assert!(stored(b"[]").await.content.is_some());
+
+    // Purged raw output written again as finding history comes back.
+    commit(
+        &f,
+        Write::PutBlob(blob(b"x", RetentionClass::RawOutput, 10)),
+    )
+    .await
+    .unwrap();
+    commit(&f, purge(b"x")).await.unwrap();
+    commit(
+        &f,
+        Write::PutBlob(blob(b"x", RetentionClass::FindingHistory, 600)),
+    )
+    .await
+    .unwrap();
+    let back = stored(b"x").await;
+    assert_eq!(back.content.as_deref(), Some(&b"x"[..]));
+    assert_eq!(back.retention_class, RetentionClass::FindingHistory);
+    assert_eq!(back.purged_at, None);
+
+    // Raw-output bytes named by a custody evidence link are neither due nor purgeable.
+    let engagement = EngagementId::derive(&json!({"boundary": f.boundary, "slug": "e"})).unwrap();
+    commit(
+        &f,
+        Write::PutEngagement {
+            record: EngagementRecord {
+                id: engagement.clone(),
+                slug: "e".into(),
+                status: EngagementStatus::Active,
+                version: 0,
+                policy_jcs: "{}".into(),
+                policy_sha256: sha256(b"{}"),
+                created_at: at_seconds(1),
+                archived_at: None,
+            },
+            expected_version: None,
+        },
+    )
+    .await
+    .unwrap();
+    let manifest = blob(b"run manifest", RetentionClass::RawOutput, 10);
+    let link = corro_model::EvidenceLink::build(
+        &f.boundary,
+        &engagement,
+        None,
+        corro_model::EvidenceDraft {
+            content_sha256: manifest.sha256,
+            content_blake3: manifest.blake3,
+            content_type: "application/json".into(),
+            size: 12,
+            captured_at: at_seconds(10),
+            producer: "test/1".into(),
+            retention_class: RetentionClass::Custody,
+            idempotency_key: "manifest".into(),
+        },
+    )
+    .unwrap();
+    f.store
+        .commit(
+            &f.boundary,
+            UnitOfWork::new()
+                .with(Write::PutBlob(manifest.clone()))
+                .with(Write::AppendEvidence {
+                    expected_head: None,
+                    link,
+                }),
+            audit(&f, "evidence.seal"),
+        )
+        .await
+        .unwrap();
+    let due = f
+        .store
+        .retention_due(&f.boundary, RetentionClass::RawOutput, at_seconds(400))
+        .await
+        .unwrap();
+    assert!(!due.contains(&manifest.blake3), "{due:?}");
+    let refused = commit(&f, purge(b"run manifest")).await;
+    assert!(
+        matches!(refused, Err(StoreError::Rejected(_))),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]

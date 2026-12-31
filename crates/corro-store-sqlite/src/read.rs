@@ -270,16 +270,33 @@ pub(crate) async fn retention_due(
     class: RetentionClass,
     created_before: UtcTimestamp,
 ) -> StoreResult<Vec<Blake3Digest>> {
-    let rows = sqlx::query(
+    // Content that an evidence link of a longer-lived class names is not due
+    // under this class's floor (INV-104).
+    let longer: Vec<RetentionClass> = RetentionClass::ALL
+        .into_iter()
+        .filter(|other| other.floor_rank() > class.floor_rank())
+        .collect();
+    let mut sql = String::from(
         "SELECT blake3 FROM blob WHERE boundary_id = ? AND retention_class = ? \
-         AND created_at < ? AND purged_at IS NULL ORDER BY blake3",
-    )
-    .bind(boundary.as_str())
-    .bind(class.as_str())
-    .bind(created_before.to_string())
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
+         AND created_at < ? AND purged_at IS NULL",
+    );
+    if !longer.is_empty() {
+        let placeholders = vec!["?"; longer.len()].join(", ");
+        sql.push_str(&format!(
+            " AND NOT EXISTS (SELECT 1 FROM evidence_link l WHERE l.boundary_id = blob.boundary_id \
+             AND l.content_blake3 = blob.blake3 AND l.retention_class IN ({placeholders}))"
+        ));
+    }
+    sql.push_str(" ORDER BY blake3");
+    // The text is fixed fragments and `?` placeholders only; every value is bound.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(boundary.as_str())
+        .bind(class.as_str())
+        .bind(created_before.to_string());
+    for other in &longer {
+        query = query.bind(other.as_str());
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
     rows.iter()
         .map(|row| codec::blake3(row, "blake3"))
         .collect()

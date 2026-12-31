@@ -676,6 +676,7 @@ pub(crate) async fn apply(
             .map_err(db_error)?;
         }
         Write::PurgeBlobContent { blake3, at } => {
+            require_purgeable(conn, b, &blake3).await?;
             let done = sqlx::query(
                 "UPDATE blob SET content = NULL, purged_at = ? WHERE boundary_id = ? \
                  AND blake3 = ? AND purged_at IS NULL",
@@ -790,14 +791,36 @@ async fn put_blob(conn: &mut SqliteConnection, b: &str, blob: BlobWrite) -> Stor
             blob.blake3
         )));
     }
-    let existing = sqlx::query("SELECT sha256 FROM blob WHERE boundary_id = ? AND blake3 = ?")
+    let existing = sqlx::query(
+        "SELECT retention_class, created_at, purged_at FROM blob \
+         WHERE boundary_id = ? AND blake3 = ?",
+    )
+    .bind(b)
+    .bind(blob.blake3.to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    if let Some(row) = existing {
+        // Content-addressed: the same key is the same content, written again.
+        // It is kept for the longest-lived class it was written with, counted
+        // from its latest write, and purged content comes back because the
+        // new write needs it (INV-104, INV-97).
+        let class = codec::retention(&row, "retention_class")?.longer_lived(blob.retention_class);
+        let created_at = codec::timestamp(&row, "created_at")?.max(blob.created_at);
+        let purged = codec::opt_timestamp(&row, "purged_at")?.is_some();
+        sqlx::query(
+            "UPDATE blob SET retention_class = ?, created_at = ?, \
+             content = CASE WHEN purged_at IS NULL THEN content ELSE ? END, purged_at = NULL \
+             WHERE boundary_id = ? AND blake3 = ?",
+        )
+        .bind(class.as_str())
+        .bind(created_at.to_string())
+        .bind(purged.then_some(blob.bytes))
         .bind(b)
         .bind(blob.blake3.to_string())
-        .fetch_optional(&mut *conn)
+        .execute(conn)
         .await
         .map_err(db_error)?;
-    if existing.is_some() {
-        // Content-addressed: the same key is the same content. A purged blob stays purged.
         return Ok(());
     }
     sqlx::query(
@@ -909,6 +932,51 @@ async fn finish_sync_run(
     .execute(conn)
     .await
     .map_err(db_error)?;
+    Ok(())
+}
+
+/// A purge may not remove content that a longer retention floor still covers:
+/// custody content is never purged in P0, and neither is content that an
+/// evidence link of a longer-lived class than the blob's names (INV-104, INV-97).
+async fn require_purgeable(
+    conn: &mut SqliteConnection,
+    b: &str,
+    blake3: &corro_model::Blake3Digest,
+) -> StoreResult<()> {
+    let Some(row) =
+        sqlx::query("SELECT retention_class FROM blob WHERE boundary_id = ? AND blake3 = ?")
+            .bind(b)
+            .bind(blake3.to_string())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_error)?
+    else {
+        return Err(StoreError::NotFound(format!("blob {blake3}")));
+    };
+    let class = codec::retention(&row, "retention_class")?;
+    let rows = sqlx::query(
+        "SELECT DISTINCT retention_class FROM evidence_link \
+         WHERE boundary_id = ? AND content_blake3 = ? ORDER BY retention_class",
+    )
+    .bind(b)
+    .bind(blake3.to_string())
+    .fetch_all(conn)
+    .await
+    .map_err(db_error)?;
+    let mut effective = class;
+    for row in &rows {
+        effective = effective.longer_lived(codec::retention(row, "retention_class")?);
+    }
+    if effective == corro_model::RetentionClass::Custody {
+        return Err(rejected(format!(
+            "blob {blake3} is custody content, which is never purged in P0"
+        )));
+    }
+    if effective != class {
+        return Err(rejected(format!(
+            "blob {blake3} is {class} but evidence of class {effective} still needs it"
+        )));
+    }
     Ok(())
 }
 

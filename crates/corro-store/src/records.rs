@@ -548,9 +548,9 @@ pub struct Blob {
     pub size: u64,
     /// Content; `None` once purged by retention.
     pub content: Option<Vec<u8>>,
-    /// Retention class.
+    /// Retention class: the longest-lived class the content was written with.
     pub retention_class: RetentionClass,
-    /// Write time.
+    /// Latest write time; retention is counted from it.
     pub created_at: UtcTimestamp,
     /// Purge time, once purged.
     pub purged_at: Option<UtcTimestamp>,
