@@ -1,0 +1,26 @@
+[[package]]
+name = "attrs"
+version = "23.2.0"
+description = "Classes Without Boilerplate"
+optional = false
+python-versions = ">=3.7"
+files = [
+    {file = "attrs-23.2.0-py3-none-any.whl", hash = "sha256:e4dc8bd01bf05fe7957a499788150095ef1a8a56bb601a9f569fc3b65ac9e7da"},
+    {file = "attrs-23.2.0.tar.gz", hash = "sha256:475beb2327ffa4d028bf1e79d9a17e9a66f560b6827e6c314bfa31ac4b5a8f63"},
+]
+
+[[package]]
+name = "idna"
+version = "3.7"
+description = "Internationalized Domain Names in Applications (IDNA)"
+optional = false
+python-versions = ">=3.5"
+files = [
+    {file = "idna-3.7-py3-none-any.whl", hash = "sha256:493b166aaa1dfc7bd410edeedfe6c037a3410d033385b2fed2483b6670a77e40"},
+    {file = "idna-3.7.tar.gz", hash = "sha256:0bf4156adcc6908a3ca430ebf68fd3d5d2c5cc11756a0cda4c467ff8d0bfebcb"},
+]
+
+[metadata]
+lock-version = "2.0"
+python-versions = "^3.11"
+content-hash = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"

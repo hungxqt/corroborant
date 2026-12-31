@@ -1,0 +1,10 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1.0.86"
+serde.workspace = true
+tool = { git = "https://git.example.com/acme/tool", branch = "main" }
+util = { path = "../util" }

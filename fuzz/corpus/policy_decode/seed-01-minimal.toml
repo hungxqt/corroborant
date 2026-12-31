@@ -1,0 +1,11 @@
+schema = "corro.engagement/v1"
+slug = "minimal"
+[window]
+start = "2027-01-04T09:00:00Z"
+end = "open"
+[scope]
+allow = [{ repository = "/work/app" }]
+deny = []
+[roe]
+tool_families = ["sca"]
+blackouts = []

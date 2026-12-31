@@ -1,0 +1,63 @@
+name: fuzz-nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  RUSTC_BOOTSTRAP: "1"
+  TOOLCHAIN: "1.101.0"
+  FUZZ_SECONDS: "3600"
+
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - canon_decode
+          - policy_decode
+          - scope_parse
+          - sca_parse_cargo_lock
+          - sca_parse_cargo_manifest
+          - sca_parse_npm_lock
+          - sca_parse_npm_manifest
+          - sca_parse_go_mod
+          - sca_parse_go_sum
+          - sca_parse_poetry_lock
+          - sca_parse_uv_lock
+          - sca_parse_requirements
+          - sca_parse_pyproject
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
+      - run: cargo install --locked cargo-fuzz --version 0.13.2
+      - name: Run fuzz target for >= 1 hour
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cargo fuzz run "${{ matrix.target }}" "corpus/${{ matrix.target }}" -- \
+            -max_total_time="${FUZZ_SECONDS}" \
+            -rss_limit_mb=2048 \
+            -max_len=65536 \
+            -artifact_prefix=artifacts/
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts

@@ -1,0 +1,7 @@
+{
+  "name": "legacy-tool",
+  "version": "0.9.0",
+  "dependencies": {
+    "is-number": "^7.0.0"
+  }
+}

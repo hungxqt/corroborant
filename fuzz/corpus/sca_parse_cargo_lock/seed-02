@@ -1,0 +1,14 @@
+[[package]]
+name = "legacy"
+version = "0.1.0"
+dependencies = [
+ "libc 0.2.155 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "libc"
+version = "0.2.155"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[metadata]
+"checksum libc 0.2.155 (registry+https://github.com/rust-lang/crates.io-index)" = "37fc29779165b637afe74b2938e6fd681e5234e3d88db51b3e85f745aaf89325"

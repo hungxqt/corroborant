@@ -1,0 +1,14 @@
+[project]
+name = "service"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["core", "flask>=3"]
+
+[dependency-groups]
+dev = ["attrs"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+core = { workspace = true }

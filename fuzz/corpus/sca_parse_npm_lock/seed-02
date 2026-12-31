@@ -1,0 +1,25 @@
+{
+  "name": "web-b",
+  "lockfileVersion": 2,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "web-b",
+      "dependencies": {
+        "is-number": "^7.0.0"
+      }
+    },
+    "node_modules/is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-TvrJtSCrGIGRNk9+TtplX4kt9POoiiiBdfrTmDmAPtSRaA+0oREm89L9SKqDGIh0N6jiEipfpauRoqNXnE4z0w=="
+    }
+  },
+  "dependencies": {
+    "is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-TvrJtSCrGIGRNk9+TtplX4kt9POoiiiBdfrTmDmAPtSRaA+0oREm89L9SKqDGIh0N6jiEipfpauRoqNXnE4z0w=="
+    }
+  }
+}

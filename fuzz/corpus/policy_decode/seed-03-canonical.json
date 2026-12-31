@@ -1,0 +1,1 @@
+{"roe":{"blackouts":[],"tool_families":["sca"]},"scan":{"exclude":[]},"schema":"corro.engagement/v1","scope":{"allow":[{"domain":"example.com"}],"deny":[]},"slug":"json-eng","window":{"end":"open","start":"2027-01-04T09:00:00.000000Z"}}

@@ -15,6 +15,7 @@ members = ["."]
 
 [dependencies]
 corro-engine-sca = { path = "../crates/corro-engine-sca" }
+corro-kernel = { path = "../crates/corro-kernel" }
 corro-model = { path = "../crates/corro-model" }
 corro-plugin-sdk = { path = "../crates/corro-plugin-sdk" }
 libfuzzer-sys = "0.4.13"
@@ -22,6 +23,20 @@ libfuzzer-sys = "0.4.13"
 [[bin]]
 name = "canon_decode"
 path = "fuzz_targets/canon_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_decode"
+path = "fuzz_targets/policy_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scope_parse"
+path = "fuzz_targets/scope_parse.rs"
 test = false
 doc = false
 bench = false

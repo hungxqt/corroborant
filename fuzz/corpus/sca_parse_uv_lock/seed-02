@@ -1,0 +1,61 @@
+version = 1
+revision = 1
+requires-python = ">=3.11"
+
+[manifest]
+members = [
+    "core",
+    "service",
+]
+
+[[package]]
+name = "attrs"
+version = "23.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e3/fc/attrs-23.2.0.tar.gz", hash = "sha256:475beb2327ffa4d028bf1e79d9a17e9a66f560b6827e6c314bfa31ac4b5a8f63", size = 780820 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e0/44/attrs-23.2.0-py3-none-any.whl", hash = "sha256:e4dc8bd01bf05fe7957a499788150095ef1a8a56bb601a9f569fc3b65ac9e7da", size = 60752 },
+]
+
+[[package]]
+name = "click"
+version = "8.1.7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/96/d3/click-8.1.7.tar.gz", hash = "sha256:79bd720a93b05043b30d7c6a9f3e1baeb6fc540fcef9e767034fb79fe298fc2c", size = 336121 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/00/2e/click-8.1.7-py3-none-any.whl", hash = "sha256:522836119b7383b214ab374ea35d65a3857b18f88d806dc194604eb7adeba31f", size = 97941 },
+]
+
+[[package]]
+name = "core"
+version = "0.2.0"
+source = { editable = "packages/core" }
+dependencies = [
+    { name = "attrs" },
+]
+
+[[package]]
+name = "flask"
+version = "3.0.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/41/e1/flask-3.0.3.tar.gz", hash = "sha256:918170cf35bb29905112f7166ed7dc28b2682d2aa17f47eb3ecee3e1d434592b", size = 676315 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/80/flask-3.0.3-py3-none-any.whl", hash = "sha256:e442808b6b47a86be808220a9b26344b6a92e607841b05629c47928c93dd2684", size = 101735 },
+]
+
+[[package]]
+name = "service"
+version = "1.0.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "core" },
+    { name = "flask" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "attrs" },
+]
