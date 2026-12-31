@@ -98,6 +98,55 @@ jobs:
       - run: cargo xtask build-plugins --dev-key
       # The dev bundle verifies, and the real analyzer runs in the sandbox twice with equal bytes.
       - run: cargo test -p corro-plugin-host --locked -- --ignored
+      # Real-WASM leak test against credential-bearing lockfiles and secret environment variables.
+      - run: cargo test -p corro --locked --test leak -- --ignored
+
+  dogfood:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
+      - run: cargo install --locked wasm-tools --version 1.264.0
+      - run: cargo xtask build-plugins --dev-key
+      - run: cargo build --locked -p corro
+      - name: Run corro gate ci on this repository
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cat >"$tmp/corro.toml" <<EOF
+          data_dir = "$tmp/data"
+          [plugins]
+          dir = "$PWD/target/plugins"
+          trusted_keys = "$PWD/target/dev-keys/trusted-keys.json"
+          EOF
+          cat >"$tmp/policy.toml" <<EOF
+          schema = "corro.engagement/v1"
+          slug = "dogfood"
+          [window]
+          start = "$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+          end = "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
+          [scope]
+          allow = [{ repository = "$PWD" }]
+          deny = []
+          [roe]
+          tool_families = ["sca"]
+          blackouts = []
+          [scan]
+          exclude = [".git", "target", "crates/corro-engine-sca/tests/fixtures", "crates/corro-testkit/fixtures"]
+          EOF
+          ./target/debug/corro --config "$tmp/corro.toml" init --non-interactive --accept-aup 1
+          id="$(./target/debug/corro --config "$tmp/corro.toml" engagement new --policy "$tmp/policy.toml")"
+          ./target/debug/corro --config "$tmp/corro.toml" engagement activate "$id"
+          ./target/debug/corro --config "$tmp/corro.toml" engagement use "$id"
+          set +e
+          ./target/debug/corro --config "$tmp/corro.toml" gate ci "$PWD" --fail-at high --format json --out "$tmp/scan.json"
+          code="$?"
+          set -e
+          echo "dogfood exit code: $code"
+          python3 -c 'import json, sys; json.load(open(sys.argv[1], "rb"))' "$tmp/scan.json"
+          # Exit 0 (pass), 3 (no advisory catalogue imported in offline CI), or 4 (findings over threshold).
+          test "$code" -eq 0 -o "$code" -eq 3 -o "$code" -eq 4
 
   dco:
     if: github.event_name == 'pull_request'
