@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::input::{Finding, FindingsReport, MatchStatus};
 use crate::json::{coverage_value, ordered, policy_value};
-use crate::{ExportError, sorted};
+use crate::{ExportError, sorted, validate_relative_path};
 
 /// The SARIF 2.1.0 schema URI written into `$schema`.
 pub const SCHEMA_URI: &str =
@@ -122,6 +122,11 @@ fn result(finding: &Finding, rule_index: usize) -> Value {
 /// Writes `report` as a SARIF 2.1.0 log.
 pub fn render(report: &FindingsReport) -> Result<Vec<u8>, ExportError> {
     let findings = ordered(&report.findings);
+    for finding in &findings {
+        for location in &finding.locations {
+            validate_relative_path("locations", location)?;
+        }
+    }
     let rule_ids: BTreeMap<&str, usize> = sorted(
         &findings
             .iter()
@@ -157,7 +162,7 @@ pub fn render(report: &FindingsReport) -> Result<Vec<u8>, ExportError> {
                 "engagement": report.engagement,
                 "run": report.run,
                 "ranking_policy": policy_value(&report.policy),
-                "coverage": coverage_value(&report.coverage),
+                "coverage": coverage_value(&report.coverage)?,
             },
         }],
     });

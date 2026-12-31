@@ -134,8 +134,11 @@ pub struct Sbom {
     pub run: ScanRunId,
     /// Admission time of the run; the only timestamp in the document.
     pub admitted_at: UtcTimestamp,
-    /// Canonical JSON of the run manifest; the serial number is derived from it.
-    pub run_manifest: Vec<u8>,
+    /// Canonical JSON fixed before the SBOM is built (for example
+    /// `{"engagement":...,"input_manifest_sha256":...,"run":...}`); the serial
+    /// number is derived from it so sealing the SBOM never depends on the final
+    /// run manifest (m16).
+    pub serial_seed: Vec<u8>,
     /// Components; Package-URLs must be unique.
     pub components: Vec<Component>,
     /// Dependency edges between listed components.
@@ -183,13 +186,21 @@ pub struct DimensionCoverage {
     pub exclusions: Vec<CoverageEntry>,
 }
 
-/// Age of the advisory catalogue for one ecosystem.
+/// Age, source state and latest sync outcome of the advisory catalogue for one ecosystem (M1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogueAge {
     /// Ecosystem.
     pub ecosystem: Ecosystem,
     /// Catalogue version or date; `None` when the ecosystem was never imported.
     pub as_of: Option<String>,
+    /// Advisory source state (`live`, `disabled`, `archived`); `None` when not imported.
+    pub source_state: Option<String>,
+    /// Final status of the latest sync run (`complete`, `partial`, `failed`); `None` when not imported.
+    pub latest_status: Option<String>,
+    /// Documents quarantined in the latest sync run.
+    pub quarantined: u64,
+    /// Documents unattached to the ecosystem in the latest sync run.
+    pub unattached: u64,
 }
 
 /// Coverage disclosure of a run (INV-15).

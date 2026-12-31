@@ -201,6 +201,8 @@ pub enum Failure {
         /// Validation errors.
         errors: Vec<String>,
     },
+    /// A known-invalid negative-control document unexpectedly validated (m15).
+    NegativeControlPassed(String),
 }
 
 impl fmt::Display for Failure {
@@ -221,6 +223,12 @@ impl fmt::Display for Failure {
                     write!(f, "\n  {error}")?;
                 }
                 Ok(())
+            }
+            Self::NegativeControlPassed(name) => {
+                write!(
+                    f,
+                    "negative control for schema {name} unexpectedly validated"
+                )
             }
         }
     }
@@ -388,6 +396,33 @@ fn errors_of(validator: &jsonschema::Validator, document: &Value) -> Vec<String>
         .collect()
 }
 
+/// Ensures a deliberately invalid document is rejected by `validator` (m15).
+pub fn check_negative_control(
+    name: &str,
+    validator: &jsonschema::Validator,
+    invalid: &Value,
+) -> Result<(), Failure> {
+    if errors_of(validator, invalid).is_empty() {
+        Err(Failure::NegativeControlPassed(name.to_owned()))
+    } else {
+        Ok(())
+    }
+}
+
+/// A deliberately invalid document for an official schema set (m15).
+pub fn negative_control_for(set_name: &str) -> Value {
+    match set_name {
+        "CycloneDX 1.7" | "CycloneDX 1.6" => {
+            serde_json::json!({"bomFormat": "NOT-CycloneDX", "specVersion": 123, "components": "wrong"})
+        }
+        "SPDX 2.3" => {
+            serde_json::json!({"spdxVersion": "SPDX-9.9", "SPDXID": "SPDXRef-DOCUMENT"})
+        }
+        "SARIF 2.1.0" => serde_json::json!({"version": "9.9.9"}),
+        _ => serde_json::json!({"invalid": true}),
+    }
+}
+
 /// Product documents checked by [`validate_products`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProductCheck {
@@ -444,6 +479,13 @@ pub fn validate_products(
         if !used {
             failures.push(Failure::Unused(schema.schema.to_owned()));
         }
+        if let Err(failure) = check_negative_control(
+            schema.schema,
+            &validator,
+            &serde_json::json!({"schema": schema.schema}),
+        ) {
+            failures.push(failure);
+        }
     }
     for index in product {
         let (name, document) = &documents[*index];
@@ -480,6 +522,12 @@ pub fn run(root: &Path) -> Result<Report, Vec<Failure>> {
                 continue;
             }
         };
+        if let Err(failure) =
+            check_negative_control(set.name, &validator, &negative_control_for(set.name))
+        {
+            failures.push(failure);
+            continue;
+        }
         for (_, index) in validated.iter().filter(|(used, _)| used.name == set.name) {
             let (name, document) = &documents[*index];
             let errors = errors_of(&validator, document);

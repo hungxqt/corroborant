@@ -1,16 +1,18 @@
 //! Deterministic SBOM serial numbers.
 //!
 //! The serial number is `urn:uuid:` followed by the first 128 bits of the
-//! framed SHA-256 of the run manifest (domain `corro.sbom.serial.v1`), with
-//! the version and variant bits of a UUIDv8 (RFC 9562). The same run always
-//! gets the same serial number.
+//! framed SHA-256 of the pre-SBOM serial seed (domain `corro.sbom.serial.v1`),
+//! for example `JCS{"engagement":...,"input_manifest_sha256":...,"run":...}`,
+//! with the version and variant bits of a UUIDv8 (RFC 9562). Deriving it from a
+//! seed fixed before the SBOM exists avoids any cycle with sealing the final
+//! run manifest (m16). The same run always gets the same serial number.
 
 use corro_model::framed_sha256;
 use corro_model::hash::{domains, to_hex};
 
-/// The UUIDv8 derived from a canonical run manifest, in lowercase text form.
-pub fn uuid(run_manifest: &[u8]) -> String {
-    let digest = framed_sha256(domains::SBOM_SERIAL, run_manifest);
+/// The UUIDv8 derived from a canonical pre-SBOM serial seed, in lowercase text form.
+pub fn uuid(serial_seed: &[u8]) -> String {
+    let digest = framed_sha256(domains::SBOM_SERIAL, serial_seed);
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest.as_bytes()[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
@@ -27,8 +29,8 @@ pub fn uuid(run_manifest: &[u8]) -> String {
 }
 
 /// The serial number `urn:uuid:<uuid>` of the SBOM of a run.
-pub fn serial_number(run_manifest: &[u8]) -> String {
-    format!("urn:uuid:{}", uuid(run_manifest))
+pub fn serial_number(serial_seed: &[u8]) -> String {
+    format!("urn:uuid:{}", uuid(serial_seed))
 }
 
 #[cfg(test)]

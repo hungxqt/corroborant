@@ -2,8 +2,8 @@
 //!
 //! Every document is deterministic (INV-14, INV-99): the writers sort their
 //! input, the only timestamp is the run's admission time, the SBOM serial
-//! number is derived from the run manifest, and the bytes are canonical JSON
-//! (RFC 8785, profile `corro-jcs-1`).
+//! number is derived from the pre-SBOM serial seed, and the bytes are canonical
+//! JSON (RFC 8785, profile `corro-jcs-1`).
 
 pub mod cyclonedx;
 pub mod input;
@@ -84,6 +84,29 @@ pub enum ExportError {
         /// Algorithm code.
         algorithm: &'static str,
     },
+    /// `checksum_withheld` is true while checksum values are also present (INV-17).
+    #[error("component {0} sets checksum_withheld while also carrying checksums")]
+    ChecksumWithheldWithValue(String),
+    /// A coverage status contradicts its dimensions or gaps (INV-15).
+    #[error("inconsistent coverage disclosure: {0}")]
+    InconsistentCoverage(String),
+    /// Two coverage dimensions share the same name.
+    #[error("coverage dimension {0} is listed more than once")]
+    DuplicateDimension(String),
+    /// Two catalogue entries share the same ecosystem.
+    #[error("catalogue entry for ecosystem {0} is listed more than once")]
+    DuplicateCatalogue(&'static str),
+    /// A relative path field holds an absolute path, backslash, NUL or `..` segment.
+    #[error("invalid relative path in {field}: {value:?}")]
+    InvalidPath {
+        /// Field name.
+        field: &'static str,
+        /// Rejected value.
+        value: String,
+    },
+    /// A project subject name is empty or looks like a path.
+    #[error("invalid subject name: {0:?}")]
+    InvalidSubject(String),
     /// The format does not apply to the document kind.
     #[error("format {format:?} cannot export {document}")]
     UnsupportedFormat {
@@ -132,9 +155,47 @@ pub(crate) fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
     out
 }
 
+/// Rejects empty, absolute, backslash-separated, drive-prefixed, NUL-bearing or `..`-segment
+/// paths so absolute host paths never leak into exported artifacts (m14).
+pub(crate) fn validate_relative_path(field: &'static str, path: &str) -> Result<(), ExportError> {
+    let bytes = path.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let invalid = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('\0')
+        || has_drive
+        || path.split('/').any(|segment| segment == "..");
+    if invalid {
+        return Err(ExportError::InvalidPath {
+            field,
+            value: path.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Rejects empty or path-like project names so absolute host paths never leak as `subject` (m14).
+pub(crate) fn validate_subject(subject: &str) -> Result<(), ExportError> {
+    let bytes = subject.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let invalid = subject.is_empty()
+        || subject == "."
+        || subject == ".."
+        || subject.contains('/')
+        || subject.contains('\\')
+        || subject.contains('\0')
+        || has_drive;
+    if invalid {
+        return Err(ExportError::InvalidSubject(subject.to_owned()));
+    }
+    Ok(())
+}
+
 /// Validates an SBOM and returns its components sorted by Package-URL, with
 /// their checksums and source paths sorted, and its edges sorted.
 pub(crate) fn normalise(sbom: &Sbom) -> Result<(Vec<Component>, Vec<Dependency>), ExportError> {
+    validate_subject(&sbom.subject)?;
     let mut components: Vec<Component> = sbom
         .components
         .iter()
@@ -153,6 +214,14 @@ pub(crate) fn normalise(sbom: &Sbom) -> Result<(Vec<Component>, Vec<Dependency>)
         }
     }
     for component in &components {
+        if component.checksum_withheld && !component.checksums.is_empty() {
+            return Err(ExportError::ChecksumWithheldWithValue(
+                component.purl.as_str().to_owned(),
+            ));
+        }
+        for path in &component.source_paths {
+            validate_relative_path("source_paths", path)?;
+        }
         for checksum in &component.checksums {
             if let Some(len) = checksum.algorithm.hex_len() {
                 let hex = checksum.value.len() == len

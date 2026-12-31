@@ -89,7 +89,7 @@ fn sbom() -> Sbom {
         subject: "demo-app".into(),
         run: run.clone(),
         admitted_at: at_seconds(ADMITTED),
-        run_manifest: to_canonical_value_bytes(
+        serial_seed: to_canonical_value_bytes(
             &json!({"engagement": engagement, "run": run, "ordinal": 1}),
         )
         .unwrap(),
@@ -171,18 +171,34 @@ fn coverage() -> Coverage {
             CatalogueAge {
                 ecosystem: Ecosystem::PyPi,
                 as_of: Some("2026-12-29T00:00:00.000000Z".into()),
+                source_state: Some("live".into()),
+                latest_status: Some("complete".into()),
+                quarantined: 0,
+                unattached: 0,
             },
             CatalogueAge {
                 ecosystem: Ecosystem::Go,
                 as_of: None,
+                source_state: None,
+                latest_status: None,
+                quarantined: 0,
+                unattached: 0,
             },
             CatalogueAge {
                 ecosystem: Ecosystem::Cargo,
                 as_of: Some("2026-12-29T00:00:00.000000Z".into()),
+                source_state: Some("live".into()),
+                latest_status: Some("complete".into()),
+                quarantined: 0,
+                unattached: 0,
             },
             CatalogueAge {
                 ecosystem: Ecosystem::Npm,
                 as_of: Some("2026-12-28T00:00:00.000000Z".into()),
+                source_state: Some("live".into()),
+                latest_status: Some("partial".into()),
+                quarantined: 1,
+                unattached: 0,
             },
         ],
     }
@@ -335,7 +351,7 @@ fn summary() -> ScanSummary {
         subject: "demo-app".into(),
         admitted_at: at_seconds(ADMITTED),
         finished_at: at_seconds(ADMITTED + 3),
-        run_manifest_sha256: sha256(&sbom.run_manifest),
+        run_manifest_sha256: sha256(&sbom.serial_seed),
         components: 7,
         findings: 6,
         coverage: coverage(),
@@ -464,6 +480,15 @@ fn sbom_formats_never_carry_a_wall_clock_time_or_an_absolute_path() {
             "{format:?}"
         );
     }
+    let mut leaked = sbom;
+    leaked.components[0].source_paths = vec!["/home/user/demo-app/Cargo.lock".into()];
+    assert!(matches!(
+        export_sbom(Format::CycloneDx17, &leaked),
+        Err(ExportError::InvalidPath {
+            field: "source_paths",
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -491,6 +516,69 @@ fn invalid_sboms_are_refused() {
         export_sbom(Format::CycloneDx16, &bad_hex),
         Err(ExportError::InvalidChecksum { .. })
     ));
+
+    // m13: withheld checksum with values is refused.
+    let mut withheld_with_hash = sbom();
+    withheld_with_hash.components[0].checksum_withheld = true;
+    assert!(
+        export_sbom(Format::CycloneDx17, &withheld_with_hash).is_err(),
+        "m13: checksum_withheld with checksums must fail"
+    );
+
+    // m13: complete status with gaps, duplicate dimensions, or duplicate catalogues must fail.
+    let mut bad_cov = coverage();
+    bad_cov.status = CoverageStatus::Complete;
+    assert!(
+        corro_json::coverage(&summary().run, &bad_cov).is_err(),
+        "m13: complete coverage with gaps must fail"
+    );
+    let mut dup_dim = coverage();
+    dup_dim.dimensions.push(dup_dim.dimensions[0].clone());
+    assert!(
+        corro_json::coverage(&summary().run, &dup_dim).is_err(),
+        "m13: duplicate dimensions must fail"
+    );
+    let mut dup_cat = coverage();
+    dup_cat.catalogues.push(dup_cat.catalogues[0].clone());
+    assert!(
+        corro_json::coverage(&summary().run, &dup_cat).is_err(),
+        "m13: duplicate catalogues must fail"
+    );
+
+    // m14: absolute paths, traversal segments and path-like subjects must fail.
+    for bad_path in [
+        "/home/u/app/Cargo.lock",
+        "C:\\app\\Cargo.lock",
+        "../Cargo.lock",
+        "a/../Cargo.lock",
+    ] {
+        let mut s = sbom();
+        s.components[0].source_paths = vec![bad_path.into()];
+        assert!(
+            export_sbom(Format::CycloneDx17, &s).is_err(),
+            "m14: SBOM must refuse {bad_path}"
+        );
+        let mut r = report();
+        r.findings[0].locations = vec![bad_path.into()];
+        assert!(
+            export_findings(Format::Sarif210, &r).is_err(),
+            "m14: SARIF must refuse {bad_path}"
+        );
+    }
+    for bad_subject in ["/home/u/app", "C:\\app", "org/app", ".."] {
+        let mut s = sbom();
+        s.subject = bad_subject.into();
+        assert!(
+            export_sbom(Format::Spdx23, &s).is_err(),
+            "m14: SBOM subject must refuse {bad_subject}"
+        );
+        let mut sm = summary();
+        sm.subject = bad_subject.into();
+        assert!(
+            corro_json::scan(&sm).is_err(),
+            "m14: scan subject must refuse {bad_subject}"
+        );
+    }
 }
 
 #[test]

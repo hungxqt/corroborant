@@ -83,10 +83,21 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["ecosystem", "as_of"],
+            "required": [
+              "ecosystem",
+              "as_of",
+              "source_state",
+              "latest_status",
+              "quarantined",
+              "unattached"
+            ],
             "properties": {
               "ecosystem": { "enum": ["cargo", "npm", "golang", "pypi"] },
-              "as_of": { "type": ["string", "null"] }
+              "as_of": { "type": ["string", "null"] },
+              "source_state": { "enum": ["live", "disabled", "archived", null] },
+              "latest_status": { "enum": ["complete", "partial", "failed", null] },
+              "quarantined": { "$ref": "#/definitions/count" },
+              "unattached": { "$ref": "#/definitions/count" }
             }
           }
         }

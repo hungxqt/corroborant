@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use xtask::schemas::{
-    Classes, Failure, SETS, classify, golden_documents, product_schema_for, validate_products,
+    Classes, Failure, SETS, check_negative_control, classify, golden_documents,
+    negative_control_for, product_schema_for, validate_products,
 };
 
 fn workspace_root() -> PathBuf {
@@ -48,4 +49,16 @@ fn every_golden_export_document_has_a_schema_set_or_a_product_schema() {
     };
     assert!(validated.len() >= SETS.len());
     assert!(!product.is_empty());
+}
+
+#[test]
+fn negative_control_detects_a_permissive_validator() {
+    let accept_all = jsonschema::options().build(&json!({})).unwrap();
+    for set in SETS {
+        let invalid = negative_control_for(set.name);
+        assert_eq!(
+            check_negative_control(set.name, &accept_all, &invalid),
+            Err(Failure::NegativeControlPassed(set.name.to_owned()))
+        );
+    }
 }

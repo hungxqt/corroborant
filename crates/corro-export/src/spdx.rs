@@ -122,7 +122,7 @@ pub fn render(sbom: &Sbom) -> Result<Vec<u8>, ExportError> {
         "dataLicense": "CC0-1.0",
         "SPDXID": DOCUMENT_ID,
         "name": sbom.subject,
-        "documentNamespace": format!("urn:uuid:{}", serial::uuid(&sbom.run_manifest)),
+        "documentNamespace": format!("urn:uuid:{}", serial::uuid(&sbom.serial_seed)),
         "creationInfo": {
             "created": spdx_time(sbom.admitted_at),
             "creators": [format!("Tool: {}-{}", sbom.tool.name, sbom.tool.version)],

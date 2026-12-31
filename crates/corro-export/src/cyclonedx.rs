@@ -134,7 +134,7 @@ pub fn render(sbom: &Sbom, version: SpecVersion) -> Result<Vec<u8>, ExportError>
     let document = json!({
         "bomFormat": "CycloneDX",
         "specVersion": version.as_str(),
-        "serialNumber": serial::serial_number(&sbom.run_manifest),
+        "serialNumber": serial::serial_number(&sbom.serial_seed),
         "version": 1,
         "metadata": {
             "timestamp": sbom.admitted_at.to_string(),
