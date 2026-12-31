@@ -19,12 +19,22 @@ pub const URL_PLACEHOLDER: &str = "redacted";
 
 /// Field-name markers that make a structured-log field sensitive (matched
 /// case-insensitively as substrings).
+///
+/// Bare `"auth"` is matched for equality in [`is_sensitive_field`] so it catches
+/// `"auth"` and `"_auth"` without matching governance keys such as `authz_policy`
+/// or `authorized_at` (F16).
 pub const SENSITIVE_FIELD_MARKERS: &[&str] = &[
     "password",
     "passwd",
     "passphrase",
+    "pwd",
     "secret",
     "token",
+    "_auth",
+    "auth_token",
+    "auth_header",
+    "auth_secret",
+    "auth_key",
     "api_key",
     "apikey",
     "api-key",
@@ -35,14 +45,30 @@ pub const SENSITIVE_FIELD_MARKERS: &[&str] = &[
     "cookie",
     "credential",
     "session",
+    "dsn",
+    "connection_string",
+];
+
+/// Schemes whose name alone may be kept when redacting a URL that cannot be a base (F16).
+const ALLOWED_OPAQUE_SCHEMES: &[&str] = &[
+    "http",
+    "https",
+    "git",
+    "git+https",
+    "git+ssh",
+    "ssh",
+    "file",
+    "mailto",
+    "data",
 ];
 
 /// Whether values of a structured-log field with this name must be redacted.
 pub fn is_sensitive_field(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    SENSITIVE_FIELD_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
+    lower == "auth"
+        || SENSITIVE_FIELD_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
 }
 
 /// A value that never prints or serialises in clear text.
@@ -100,7 +126,11 @@ pub fn redact_url(text: &str) -> String {
         return REDACTED.to_owned();
     };
     if url.cannot_be_a_base() {
-        return format!("{}:{REDACTED}", url.scheme());
+        let scheme = url.scheme();
+        if ALLOWED_OPAQUE_SCHEMES.contains(&scheme) {
+            return format!("{scheme}:{REDACTED}");
+        }
+        return REDACTED.to_owned();
     }
     // Both calls fail only for URLs that cannot carry credentials (no host, or
     // `file:`); the check below fails closed if any credential survives.
@@ -192,6 +222,7 @@ mod tests {
     fn unparseable_or_opaque_urls_fail_closed() {
         assert_eq!(redact_url("not a url with secret"), REDACTED);
         assert_eq!(redact_url("git@github.com:org/repo.git"), REDACTED);
+        assert_eq!(redact_url("KEYID:secret@host/path"), REDACTED);
         assert_eq!(redact_url("mailto:me@example.com"), "mailto:[redacted]");
         assert_eq!(redact_url("data:text/plain,secret"), "data:[redacted]");
     }
@@ -200,15 +231,37 @@ mod tests {
     fn sensitive_field_names_are_recognised() {
         for name in [
             "password",
+            "pwd",
+            "db_pwd",
             "NPM_TOKEN",
             "access_token",
+            "auth",
+            "_auth",
+            "npm_auth",
+            "auth_token",
+            "auth_header",
+            "auth_secret",
+            "auth_key",
             "Authorization",
             "client_secret",
             "session_id",
+            "dsn",
+            "database_dsn",
+            "connection_string",
         ] {
             assert!(is_sensitive_field(name), "{name}");
         }
-        for name in ["engagement", "purl", "key_fp", "idempotency_key", "path"] {
+        for name in [
+            "engagement",
+            "purl",
+            "key_fp",
+            "idempotency_key",
+            "path",
+            "authz_policy",
+            "authz_policy_sha256",
+            "authz_trace",
+            "authorized_at",
+        ] {
             assert!(!is_sensitive_field(name), "{name}");
         }
     }

@@ -318,19 +318,29 @@ fn sort_key<'a>(input: &'a RankInput, values: &Effective) -> SortKey<'a> {
 /// Ranks `inputs` with policy v1.
 pub fn v1(catalogues: &Catalogues, inputs: &[RankInput]) -> Ranking {
     let policy_hash = policy_sha256();
-    let mut entries: Vec<(&RankInput, Effective)> = inputs
+    let mut entries: Vec<(&RankInput, Effective, RankExplanation, Vec<u8>)> = inputs
         .iter()
-        .map(|input| (input, effective(input)))
+        .map(|input| {
+            let values = effective(input);
+            let explanation = explain(catalogues, input, &values, &policy_hash);
+            // F17: tie-break on canonical explanation bytes so duplicate dedup keys stay order-independent.
+            let tie = explanation.to_canonical_bytes().unwrap_or_default();
+            (input, values, explanation, tie)
+        })
         .collect();
-    entries.sort_by(|a, b| sort_key(a.0, &a.1).cmp(&sort_key(b.0, &b.1)));
+    entries.sort_by(|a, b| {
+        sort_key(a.0, &a.1)
+            .cmp(&sort_key(b.0, &b.1))
+            .then_with(|| a.3.cmp(&b.3))
+    });
     let items = entries
-        .iter()
+        .into_iter()
         .zip(1_u32..)
-        .map(|((input, values), position)| RankedItem {
+        .map(|((input, values, explanation, _), position)| RankedItem {
             position,
             dedup_key: input.dedup_key.clone(),
             tier: values.tier,
-            explanation: explain(catalogues, input, values, &policy_hash),
+            explanation,
         })
         .collect();
     let mut reasons = Vec::new();
@@ -505,5 +515,34 @@ mod tests {
             assert_eq!(ranking.ordering_coverage.reasons(), reasons.as_slice());
             assert_eq!(ranking.ordering_coverage.is_complete(), reasons.is_empty());
         }
+    }
+
+    #[test]
+    fn duplicate_dedup_keys_are_order_independent() {
+        let catalogues = Catalogues {
+            kev: CatalogueState::Imported {
+                as_of: "2027-01-01".into(),
+            },
+            epss: CatalogueState::Imported {
+                as_of: "2027-01-01".into(),
+            },
+        };
+        let item_a = RankInput {
+            dedup_key: "dependency:ADV-1:pkg:npm/a@1.0.0".into(),
+            advisory_revision: Some("rev-a".into()),
+            kev: None,
+            epss: None,
+            cvss: None,
+            reachability: Reachability::Unknown,
+            criticality: Criticality::Unknown,
+            exposure: Exposure::Unknown,
+        };
+        let item_b = RankInput {
+            advisory_revision: Some("rev-b".into()),
+            ..item_a.clone()
+        };
+        let forward = v1(&catalogues, &[item_a.clone(), item_b.clone()]);
+        let reverse = v1(&catalogues, &[item_b, item_a]);
+        assert_eq!(forward.items, reverse.items);
     }
 }

@@ -172,16 +172,38 @@ pub fn audit_genesis(boundary: &BoundaryId) -> Result<Digest32, CanonError> {
     Ok(framed_sha256(domains::AUDIT_GENESIS, &key))
 }
 
+/// Recursively replaces values of sensitive keys in audit `details` with `[redacted]` (F15).
+fn redact_details(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if crate::redact::is_sensitive_field(key) {
+                    *entry = Value::String(crate::redact::REDACTED.to_owned());
+                } else {
+                    redact_details(entry);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_details(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl AuditLink {
     /// Builds the successor of `previous` (or the first link) from `draft`.
     pub fn build(
         boundary: &BoundaryId,
         previous: Option<&ChainHead>,
-        draft: AuditDraft,
+        mut draft: AuditDraft,
     ) -> Result<Self, ChainError> {
         if !draft.details.is_object() {
             return Err(ChainError::DetailsNotObject);
         }
+        redact_details(&mut draft.details);
         let seq = next_seq(previous)?;
         let prev = match previous {
             Some(head) => head.link_hash,

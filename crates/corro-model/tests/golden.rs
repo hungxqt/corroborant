@@ -227,6 +227,11 @@ fn generate() -> String {
 fn golden_values_match_on_every_platform() {
     let generated = generate();
     if std::env::var_os("CORRO_BLESS").is_some() {
+        // F21: never silently overwrite golden files inside CI.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CORRO_BLESS must not be set in CI"
+        );
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/model-v1.txt");
         std::fs::write(path, &generated).unwrap();
         return;
