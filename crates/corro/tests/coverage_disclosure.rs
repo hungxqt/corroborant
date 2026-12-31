@@ -5,6 +5,8 @@
 //! under `--strict-coverage`. Missing KEV or EPSS catalogues must never exit 0
 //! for a policy that depends on them, even without `--strict-coverage`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;

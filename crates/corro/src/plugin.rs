@@ -81,6 +81,9 @@ fn default_plugins_dir(data_dir: &Path) -> Option<PathBuf> {
     local.is_dir().then_some(local)
 }
 
+/// Verified analyzer and its matching sandbox probe.
+pub type LoadedPlugin = (Arc<HostAnalyzer>, Arc<dyn SandboxProbe + Send + Sync>);
+
 /// Loads the trusted-key chain, verifies plugin bundles, compiles the SCA
 /// analyzer inside a Wasmtime [`Sandbox`], and returns it paired with its
 /// [`WasmSandboxProbe`].
@@ -91,7 +94,7 @@ fn default_plugins_dir(data_dir: &Path) -> Option<PathBuf> {
 pub fn load_analyzer_and_probe(
     config: &Config,
     data_dir: &Path,
-) -> Result<(Arc<HostAnalyzer>, Arc<dyn SandboxProbe + Send + Sync>), (Refusal, String)> {
+) -> Result<LoadedPlugin, (Refusal, String)> {
     let limits = resource_limits(config);
     if limits.any_zero() {
         return Err((

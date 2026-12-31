@@ -1,5 +1,7 @@
 //! CLI integration tests (M7.4) and exit-code contract tests (M7.5: codes 0–6 + doc-sync).
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

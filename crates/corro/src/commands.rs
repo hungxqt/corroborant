@@ -720,9 +720,7 @@ async fn run_scan_pipeline(
     path: PathBuf,
     now: corro_model::UtcTimestamp,
 ) -> Result<corro_pipeline::ScanResult, Exit> {
-    if let Err(exit) = check_retention(config) {
-        return Err(exit);
-    }
+    check_retention(config)?;
     let (analyzer, probe) = match load_analyzer_and_probe(config, data_dir) {
         Ok(pair) => pair,
         Err((refusal, detail)) => {

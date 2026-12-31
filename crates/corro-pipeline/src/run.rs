@@ -76,41 +76,51 @@ fn result_jcs(result: &ScanResult) -> String {
     .unwrap_or_else(|_| r#"{"status":"completed"}"#.to_owned())
 }
 
+struct Failure<'a> {
+    subject: &'a str,
+    action: &'a str,
+    code: &'a str,
+    message: String,
+    run_to_finish: Option<ScanRunRecord>,
+}
+
 async fn fail_job<S: Store + WorkQueue>(
     store: &S,
     job: &ClaimedJob,
     actor: &PrincipalId,
-    subject: &str,
-    action: &str,
-    code: &str,
-    message: String,
-    run_to_finish: Option<ScanRunRecord>,
+    failure: Failure<'_>,
     now: UtcTimestamp,
 ) -> ScanOutcome {
     let mut work = UnitOfWork::new();
-    if let Some(mut run) = run_to_finish {
+    if let Some(mut run) = failure.run_to_finish {
         run.status = ScanStatus::Failed;
         run.finished_at = Some(now);
         work.push(Write::FinishScanRun(run));
     }
-    let audit = AuditBuilder::new(actor, action, subject, AuditOutcome::Refused, now)
-        .reason(code)
-        .detail("job_id", job.id.as_str())
-        .detail("error", message.as_str())
-        .build();
+    let audit = AuditBuilder::new(
+        actor,
+        failure.action,
+        failure.subject,
+        AuditOutcome::Refused,
+        now,
+    )
+    .reason(failure.code)
+    .detail("job_id", job.id.as_str())
+    .detail("error", failure.message.as_str())
+    .build();
     let _ = store
         .complete(
             &job.boundary,
             &job.id,
             job.fencing_token,
             JobOutcome::Failed {
-                result_jcs: error_jcs(code, &message),
+                result_jcs: error_jcs(failure.code, &failure.message),
             },
             work,
             audit,
         )
         .await;
-    ScanOutcome::Failed(message)
+    ScanOutcome::Failed(failure.message)
 }
 
 async fn refuse_job<S: Store + WorkQueue>(
@@ -170,11 +180,13 @@ where
                 store,
                 job,
                 &fallback_actor,
-                job.id.as_str(),
-                "scan.failed",
-                "invalid-payload",
-                "scan job payload is invalid".to_owned(),
-                None,
+                Failure {
+                    subject: job.id.as_str(),
+                    action: "scan.failed",
+                    code: "invalid-payload",
+                    message: "scan job payload is invalid".to_owned(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -208,11 +220,13 @@ where
                 store,
                 job,
                 &fallback_actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "auth-error",
-                error.to_string(),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "auth-error",
+                    message: error.to_string(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -257,11 +271,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "aup-error",
-                error.to_string(),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "aup-error",
+                    message: error.to_string(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -274,11 +290,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "acquire-failed",
-                format!("cannot canonicalize scan target: {error}"),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "acquire-failed",
+                    message: format!("cannot canonicalize scan target: {error}"),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -289,11 +307,13 @@ where
             store,
             job,
             &actor,
-            payload.engagement.as_str(),
-            "scan.failed",
-            "acquire-failed",
-            "canonical scan target path is not valid UTF-8".to_owned(),
-            None,
+            Failure {
+                subject: payload.engagement.as_str(),
+                action: "scan.failed",
+                code: "acquire-failed",
+                message: "canonical scan target path is not valid UTF-8".to_owned(),
+                run_to_finish: None,
+            },
             now,
         )
         .await;
@@ -305,11 +325,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "invalid-target",
-                error.to_string(),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "invalid-target",
+                    message: error.to_string(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -350,11 +372,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "engagement-missing",
-                "engagement disappeared after admission".to_owned(),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "engagement-missing",
+                    message: "engagement disappeared after admission".to_owned(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -364,11 +388,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "store-error",
-                error.to_string(),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "store-error",
+                    message: error.to_string(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -382,11 +408,13 @@ where
                     store,
                     job,
                     &actor,
-                    payload.engagement.as_str(),
-                    "scan.failed",
-                    "policy-error",
-                    error.to_string(),
-                    None,
+                    Failure {
+                        subject: payload.engagement.as_str(),
+                        action: "scan.failed",
+                        code: "policy-error",
+                        message: error.to_string(),
+                        run_to_finish: None,
+                    },
                     now,
                 )
                 .await;
@@ -405,11 +433,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "id-error",
-                error.to_string(),
-                None,
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "id-error",
+                    message: error.to_string(),
+                    run_to_finish: None,
+                },
                 now,
             )
             .await;
@@ -449,11 +479,13 @@ where
             store,
             job,
             &actor,
-            payload.engagement.as_str(),
-            "scan.failed",
-            "scan-run-conflict",
-            error.to_string(),
-            None,
+            Failure {
+                subject: payload.engagement.as_str(),
+                action: "scan.failed",
+                code: "scan-run-conflict",
+                message: error.to_string(),
+                run_to_finish: None,
+            },
             now,
         )
         .await;
@@ -481,11 +513,13 @@ where
                 store,
                 job,
                 &actor,
-                payload.engagement.as_str(),
-                "scan.failed",
-                "scan-failed",
-                message,
-                Some(scan_run),
+                Failure {
+                    subject: payload.engagement.as_str(),
+                    action: "scan.failed",
+                    code: "scan-failed",
+                    message,
+                    run_to_finish: Some(scan_run),
+                },
                 now,
             )
             .await
@@ -903,7 +937,7 @@ where
         components: components_count,
         findings: findings_count,
         review_items,
-        evidence_head: final_head.clone(),
+        evidence_head: final_head,
     };
 
     let mut work = UnitOfWork::new();

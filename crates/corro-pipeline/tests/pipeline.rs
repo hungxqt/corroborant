@@ -1,5 +1,7 @@
 //! End-to-end tests of the single scan pipeline (M7 7.1).
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
