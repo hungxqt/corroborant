@@ -240,7 +240,10 @@ pub async fn load_report<S: Store>(
         .into_iter()
         .map(|ecosystem| CatalogueAge {
             ecosystem,
-            as_of: cat_cov.osv.get(&ecosystem).map(ToString::to_string),
+            as_of: cat_cov
+                .osv
+                .get(&ecosystem)
+                .map(|detail| detail.as_of.clone()),
         })
         .collect();
     let coverage = Coverage {
