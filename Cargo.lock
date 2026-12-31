@@ -637,6 +637,21 @@ dependencies = [
 [[package]]
 name = "corro-pipeline"
 version = "0.0.0"
+dependencies = [
+ "corro-advisory",
+ "corro-export",
+ "corro-kernel",
+ "corro-model",
+ "corro-plugin-sdk",
+ "corro-store",
+ "corro-store-sqlite",
+ "corro-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "corro-plugin-host"
@@ -699,6 +714,8 @@ name = "corro-testkit"
 version = "0.0.0"
 dependencies = [
  "corro-model",
+ "corro-plugin-sdk",
+ "serde_json",
 ]
 
 [[package]]

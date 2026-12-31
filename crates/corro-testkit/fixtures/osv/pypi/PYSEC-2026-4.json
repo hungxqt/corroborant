@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.9.3",
+  "id": "PYSEC-2026-4",
+  "modified": "2026-05-01T00:00:00Z",
+  "aliases": ["CVE-2026-1004"],
+  "summary": "Path traversal in Data_Tool",
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "Data_Tool"},
+      "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.0"}]}],
+      "versions": ["2.8", "2.9", "2.9.post1"]
+    }
+  ]
+}

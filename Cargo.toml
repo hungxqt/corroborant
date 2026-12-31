@@ -13,6 +13,8 @@ publish = false
 [workspace.dependencies]
 # Internal crates (path only; never published in P0). Later milestones add each one here when a
 # member first depends on it.
+corro-advisory = { path = "crates/corro-advisory" }
+corro-export = { path = "crates/corro-export" }
 corro-kernel = { path = "crates/corro-kernel" }
 corro-model = { path = "crates/corro-model" }
 corro-plugin-sdk = { path = "crates/corro-plugin-sdk" }

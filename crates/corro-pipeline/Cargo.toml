@@ -1,12 +1,30 @@
 [package]
 name = "corro-pipeline"
-description = "The single Corroborant scan execution path."
+description = "The single scan execution path: acquire, detect, analyze, SBOM, match, prioritise, derive and seal."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true
+
+[dependencies]
+corro-advisory.workspace = true
+corro-export.workspace = true
+corro-kernel.workspace = true
+corro-model.workspace = true
+corro-plugin-sdk.workspace = true
+corro-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+corro-store-sqlite.workspace = true
+corro-testkit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

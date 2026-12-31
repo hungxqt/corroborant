@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.9.3",
+  "id": "RUSTSEC-2026-0001",
+  "modified": "2026-03-01T00:00:00Z",
+  "published": "2026-02-01T00:00:00Z",
+  "aliases": ["CVE-2026-1001", "GHSA-aaaa-0001-0001"],
+  "summary": "Out-of-bounds read in acme-parser",
+  "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],
+  "affected": [
+    {
+      "package": {"ecosystem": "crates.io", "name": "acme-parser", "purl": "pkg:cargo/acme-parser"},
+      "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.2.0"}]}]
+    }
+  ]
+}
