@@ -212,9 +212,10 @@ async fn apply_unit(
     audit: AuditDraft,
 ) -> StoreResult<CommitReceipt> {
     let mut receipt = None;
+    let mut unit = write::UnitState::default();
     for statement in work.into_statements(audit) {
         match statement {
-            Statement::Write(item) => write::apply(conn, boundary, item).await?,
+            Statement::Write(item) => write::apply(conn, boundary, &mut unit, item).await?,
             Statement::AppendAudit(draft) => {
                 receipt = Some(append_audit_in(conn, boundary, draft).await?);
             }

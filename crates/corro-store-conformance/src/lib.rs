@@ -10,13 +10,15 @@ use std::task::Poll;
 
 use corro_model::{
     AuditDraft, AuditOutcome, Blake3Digest, BoundaryId, ChainHead, Ecosystem, EngagementId,
-    EngagementStatus, EvidenceDraft, EvidenceLink, FindingId, JobId, PrincipalId, Purl,
-    RetentionClass, ScanRunId, UtcTimestamp, sha256,
+    EngagementStatus, EpssPcm, EvidenceDraft, EvidenceLink, FindingId, JobId, PrincipalId, Purl,
+    RetentionClass, ScanRunId, SyncRunId, UtcTimestamp, sha256,
 };
 use corro_store::{
-    BoundaryRecord, ComponentRecord, CoverageEntry, EngagementRecord, FindingUpsert, JobKind,
-    JobOutcome, JobSpec, JobState, MatchStatus, PrincipalKind, PrincipalRecord, ScanRunRecord,
-    ScanStatus, Store, StoreError, UnitOfWork, VulnMatch, WorkQueue, WorkerId, Write,
+    AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord,
+    BoundaryRecord, ComponentRecord, CoverageEntry, CoverageStatus, EngagementRecord, EpssRecord,
+    FindingUpsert, JobKind, JobOutcome, JobSpec, JobState, KevRecord, MatchStatus, PrincipalKind,
+    PrincipalRecord, ScanRunRecord, ScanStatus, SourceState, Store, StoreError, SyncRunRecord,
+    SyncStatus, UnitOfWork, VulnMatch, WorkQueue, WorkerId, Write,
 };
 use serde_json::json;
 
@@ -30,6 +32,8 @@ pub const CASES: &[&str] = &[
     "evidence-single-successor",
     "evidence-fork-rejected",
     "seal-idempotent",
+    "terminal-runs-not-rewritten",
+    "stale-advisory-rejected",
     "job-claim-lease-fencing",
     "stale-fencing-token-rejected",
     "boundary-isolation",
@@ -53,6 +57,8 @@ pub async fn run_case<S: Store + WorkQueue>(store: &S, case: &str) -> CaseResult
         "evidence-single-successor" => evidence_single_successor(store).await,
         "evidence-fork-rejected" => evidence_fork_rejected(store).await,
         "seal-idempotent" => seal_idempotent(store).await,
+        "terminal-runs-not-rewritten" => terminal_runs_not_rewritten(store).await,
+        "stale-advisory-rejected" => stale_advisory_rejected(store).await,
         "job-claim-lease-fencing" => job_claim_lease_fencing(store).await,
         "stale-fencing-token-rejected" => stale_fencing_token_rejected(store).await,
         "boundary-isolation" => boundary_isolation(store).await,
@@ -620,17 +626,39 @@ async fn seal_idempotent<S: Store>(store: &S) -> CaseResult {
         )
         .await
         .map_err(show)?;
-    let again = evidence_write(&b, &e, Some(sealed.head()), "manifest")?;
+    // A redelivered seal, built on the current head or on the stale empty
+    // head it read before the first delivery, is recognised by its key.
+    for (name, expected_head) in [("current head", Some(sealed.head())), ("stale head", None)] {
+        let again = evidence_write(&b, &e, expected_head, "manifest")?;
+        let result = store
+            .commit(
+                &b,
+                UnitOfWork::new().with(again),
+                audit(&b, "evidence.seal", 7)?,
+            )
+            .await;
+        ensure!(
+            matches!(&result, Err(StoreError::AlreadySealed(link)) if **link == sealed),
+            "re-sealing the same content on the {name} gave {result:?}"
+        );
+    }
+    // The same key with other content is an idempotency conflict.
+    let mut other = evidence_draft("manifest");
+    other.content_sha256 = sha256(b"other content");
+    let link = EvidenceLink::build(&b, &e, Some(&sealed.head()), other).map_err(show)?;
     let result = store
         .commit(
             &b,
-            UnitOfWork::new().with(again),
-            audit(&b, "evidence.seal", 7)?,
+            UnitOfWork::new().with(Write::AppendEvidence {
+                expected_head: Some(sealed.head()),
+                link,
+            }),
+            audit(&b, "evidence.seal", 8)?,
         )
         .await;
     ensure!(
-        matches!(result, Err(StoreError::Conflict { .. })),
-        "re-using an idempotency key gave {result:?}"
+        matches!(&result, Err(StoreError::IdempotencyConflict { key }) if key == "manifest"),
+        "re-using the key for other content gave {result:?}"
     );
     let found = store
         .evidence_link_by_key(&b, &e, "manifest")
@@ -642,6 +670,361 @@ async fn seal_idempotent<S: Store>(store: &S) -> CaseResult {
     );
     let head = store.evidence_head(&b, &e).await.map_err(show)?;
     ensure!(head == Some(sealed.head()), "chain grew: {head:?}");
+    let audit_head = store.audit_head(&b).await.map_err(show)?;
+    ensure!(
+        audit_head.map(|h| h.seq) == Some(3),
+        "refused seals wrote audit: {audit_head:?}"
+    );
+    Ok(())
+}
+
+/// A scan run of `engagement` with ordinal `ordinal`, running.
+fn running_scan(engagement: &EngagementId, ordinal: u64) -> Result<ScanRunRecord, String> {
+    Ok(ScanRunRecord {
+        id: ScanRunId::derive(&json!({"engagement": engagement, "ordinal": ordinal}))
+            .map_err(show)?,
+        engagement: engagement.clone(),
+        ordinal,
+        target: "/src".to_owned(),
+        status: ScanStatus::Running,
+        admitted_at: at(10),
+        finished_at: None,
+        run_manifest_sha256: None,
+        coverage_status: None,
+    })
+}
+
+/// An open sync run of `source`.
+fn open_sync_run(
+    boundary: &BoundaryId,
+    source: &str,
+    input: &str,
+) -> Result<SyncRunRecord, String> {
+    let input_sha256 = sha256(input.as_bytes());
+    Ok(SyncRunRecord {
+        id: SyncRunId::derive(&json!({
+            "boundary": boundary,
+            "source": source,
+            "input_sha256": input_sha256.to_string(),
+        }))
+        .map_err(show)?,
+        source_id: source.to_owned(),
+        input_sha256,
+        status: SyncStatus::Complete,
+        processed: 0,
+        skipped: 0,
+        quarantined: 0,
+        unattached: 0,
+        started_at: at(20),
+        finished_at: None,
+    })
+}
+
+async fn commit_one<S: Store>(
+    store: &S,
+    b: &BoundaryId,
+    write: Write,
+    seconds: i64,
+) -> Result<corro_store::CommitReceipt, StoreError> {
+    let draft = audit(b, "test.write", seconds).map_err(StoreError::Integrity)?;
+    store.commit(b, UnitOfWork::new().with(write), draft).await
+}
+
+/// A completed scan run or a finished sync run is never rewritten (INV-15,
+/// INV-100, INV-22): neither a second create nor a second finish changes it.
+async fn terminal_runs_not_rewritten<S: Store>(store: &S) -> CaseResult {
+    let b = setup(store, "terminal-runs").await?;
+    let e = create_engagement(store, &b, "alpha").await?;
+    let running = running_scan(&e, 1)?;
+    commit_one(store, &b, Write::PutScanRun(running.clone()), 10)
+        .await
+        .map_err(show)?;
+    let partial = ScanRunRecord {
+        status: ScanStatus::Completed,
+        finished_at: Some(at(11)),
+        run_manifest_sha256: Some(sha256(b"manifest")),
+        coverage_status: Some(CoverageStatus::Partial),
+        ..running.clone()
+    };
+    commit_one(store, &b, Write::FinishScanRun(partial.clone()), 11)
+        .await
+        .map_err(show)?;
+    let clean = ScanRunRecord {
+        run_manifest_sha256: Some(sha256(b"another manifest")),
+        coverage_status: Some(CoverageStatus::Complete),
+        ..partial.clone()
+    };
+    let recreate = commit_one(store, &b, Write::PutScanRun(clean.clone()), 12).await;
+    ensure!(
+        matches!(recreate, Err(StoreError::Conflict { .. })),
+        "re-creating a completed run gave {recreate:?}"
+    );
+    let refinish = commit_one(store, &b, Write::FinishScanRun(clean), 13).await;
+    ensure!(
+        matches!(refinish, Err(StoreError::Conflict { .. })),
+        "finishing a completed run again gave {refinish:?}"
+    );
+    let stored = store.scan_run(&b, &running.id).await.map_err(show)?;
+    ensure!(
+        stored.as_ref() == Some(&partial),
+        "the completed run changed: {stored:?}"
+    );
+    // A finish may not move the run to another engagement, ordinal or target,
+    // and must end it.
+    let second = running_scan(&e, 2)?;
+    commit_one(store, &b, Write::PutScanRun(second.clone()), 14)
+        .await
+        .map_err(show)?;
+    let moved = ScanRunRecord {
+        target: "/elsewhere".to_owned(),
+        status: ScanStatus::Failed,
+        finished_at: Some(at(15)),
+        ..second.clone()
+    };
+    let result = commit_one(store, &b, Write::FinishScanRun(moved), 15).await;
+    ensure!(
+        matches!(result, Err(StoreError::Integrity(_))),
+        "changing the target on finish gave {result:?}"
+    );
+    let still_running = commit_one(store, &b, Write::FinishScanRun(second.clone()), 16).await;
+    ensure!(
+        matches!(still_running, Err(StoreError::Rejected(_))),
+        "finishing as running gave {still_running:?}"
+    );
+
+    commit_one(
+        store,
+        &b,
+        Write::PutAdvisorySource(AdvisorySourceRecord {
+            id: "osv-npm".to_owned(),
+            kind: AdvisorySourceKind::Osv,
+            ecosystem: Some("npm".to_owned()),
+            state: SourceState::Live,
+        }),
+        20,
+    )
+    .await
+    .map_err(show)?;
+    let open = open_sync_run(&b, "osv-npm", "input-1")?;
+    commit_one(store, &b, Write::PutSyncRun(open.clone()), 20)
+        .await
+        .map_err(show)?;
+    let finished = SyncRunRecord {
+        status: SyncStatus::Partial,
+        processed: 10,
+        quarantined: 2,
+        finished_at: Some(at(21)),
+        ..open.clone()
+    };
+    commit_one(store, &b, Write::FinishSyncRun(finished.clone()), 21)
+        .await
+        .map_err(show)?;
+    let honest_looking = SyncRunRecord {
+        status: SyncStatus::Complete,
+        quarantined: 0,
+        ..finished.clone()
+    };
+    let refinish = commit_one(store, &b, Write::FinishSyncRun(honest_looking.clone()), 22).await;
+    ensure!(
+        matches!(refinish, Err(StoreError::Conflict { .. })),
+        "finishing a sync run again gave {refinish:?}"
+    );
+    let recreate = commit_one(store, &b, Write::PutSyncRun(honest_looking), 23).await;
+    ensure!(
+        matches!(recreate, Err(StoreError::Conflict { .. })),
+        "re-creating a sync run gave {recreate:?}"
+    );
+    let stored = store.sync_run(&b, &open.id).await.map_err(show)?;
+    ensure!(
+        stored.as_ref() == Some(&finished),
+        "the finished sync run changed: {stored:?}"
+    );
+    Ok(())
+}
+
+fn revision(
+    source: &str,
+    run: &SyncRunId,
+    advisory: &str,
+    seconds: i64,
+) -> Result<AdvisoryRevisionRecord, String> {
+    let doc = format!("{{\"id\":\"{advisory}\",\"modified\":{seconds}}}");
+    Ok(AdvisoryRevisionRecord {
+        advisory_id: advisory.to_owned(),
+        modified: at(seconds),
+        source_id: source.to_owned(),
+        doc_sha256: sha256(doc.as_bytes()),
+        doc_jcs: doc,
+        sync_run: run.clone(),
+        affected: vec![AdvisoryAffected {
+            ecosystem: "npm".to_owned(),
+            package: "left-pad".to_owned(),
+            ranges_jcs: "[]".to_owned(),
+            versions_jcs: "[\"1.0.0\"]".to_owned(),
+        }],
+        aliases: vec![],
+    })
+}
+
+/// INV-23 holds inside the write: an older revision is refused even when the
+/// importer planned it before a newer one was committed, and concurrent
+/// imports only ever move an advisory forward. KEV and EPSS never regress.
+/// INV-21: a revision needs an open sync run of its own source.
+async fn stale_advisory_rejected<S: Store>(store: &S) -> CaseResult {
+    let b = setup(store, "stale-advisory").await?;
+    for (id, kind) in [
+        ("osv-npm", AdvisorySourceKind::Osv),
+        ("osv-pypi", AdvisorySourceKind::Osv),
+        ("kev", AdvisorySourceKind::Kev),
+        ("epss", AdvisorySourceKind::Epss),
+    ] {
+        let record = AdvisorySourceRecord {
+            id: id.to_owned(),
+            kind,
+            ecosystem: None,
+            state: SourceState::Live,
+        };
+        commit_one(store, &b, Write::PutAdvisorySource(record), 1)
+            .await
+            .map_err(show)?;
+    }
+    let open = open_sync_run(&b, "osv-npm", "input-1")?;
+    commit_one(store, &b, Write::PutSyncRun(open.clone()), 2)
+        .await
+        .map_err(show)?;
+    let put = |seconds| revision("osv-npm", &open.id, "GHSA-0001", seconds);
+    commit_one(store, &b, Write::PutAdvisoryRevision(put(100)?), 3)
+        .await
+        .map_err(show)?;
+    let older = commit_one(store, &b, Write::PutAdvisoryRevision(put(50)?), 4).await;
+    ensure!(
+        matches!(older, Err(StoreError::Rejected(_))),
+        "an older revision gave {older:?}"
+    );
+    // Concurrent imports of newer revisions, in shuffled order.
+    let offsets = [3_i64, 0, 7, 1, 6, 2, 5, 4];
+    let mut attempts = Vec::new();
+    for offset in offsets {
+        let write = Write::PutAdvisoryRevision(put(200 + offset)?);
+        let draft = audit(&b, "advisory.import", 5)?;
+        let b = b.clone();
+        attempts.push(async move {
+            (
+                offset,
+                store.commit(&b, UnitOfWork::new().with(write), draft).await,
+            )
+        });
+    }
+    let mut accepted = Vec::new();
+    for (offset, result) in join_all(attempts).await {
+        match result {
+            Ok(receipt) => accepted.push((receipt.audit_seq, offset)),
+            Err(StoreError::Rejected(_)) => {}
+            Err(other) => return Err(format!("revision +{offset} gave {other:?}")),
+        }
+    }
+    accepted.sort_unstable();
+    ensure!(
+        accepted.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "accepted revisions went backwards: {accepted:?}"
+    );
+    ensure!(
+        accepted.last().map(|(_, offset)| *offset) == Some(7),
+        "the newest revision was not stored: {accepted:?}"
+    );
+    let stored: Vec<UtcTimestamp> = store
+        .advisory_revisions(&b, "GHSA-0001")
+        .await
+        .map_err(show)?
+        .iter()
+        .map(|r| r.modified)
+        .collect();
+    ensure!(
+        !stored.contains(&at(50)) && stored.last() == Some(&at(207)),
+        "stored revisions {stored:?}"
+    );
+
+    // INV-21: another source's run, or a run that ended in an earlier unit.
+    let other = open_sync_run(&b, "osv-pypi", "input-2")?;
+    commit_one(store, &b, Write::PutSyncRun(other.clone()), 6)
+        .await
+        .map_err(show)?;
+    let foreign = revision("osv-npm", &other.id, "GHSA-0002", 10)?;
+    let result = commit_one(store, &b, Write::PutAdvisoryRevision(foreign), 7).await;
+    ensure!(
+        matches!(result, Err(StoreError::Rejected(_))),
+        "a revision under another source's run gave {result:?}"
+    );
+    let finished = SyncRunRecord {
+        finished_at: Some(at(30)),
+        ..open.clone()
+    };
+    commit_one(store, &b, Write::FinishSyncRun(finished), 8)
+        .await
+        .map_err(show)?;
+    let late = revision("osv-npm", &open.id, "GHSA-0003", 10)?;
+    let result = commit_one(store, &b, Write::PutAdvisoryRevision(late), 9).await;
+    ensure!(
+        matches!(result, Err(StoreError::Rejected(_))),
+        "a revision under an ended run gave {result:?}"
+    );
+    // A run created finished in the same unit as its revisions is accepted.
+    let whole = SyncRunRecord {
+        finished_at: Some(at(40)),
+        ..open_sync_run(&b, "osv-npm", "input-3")?
+    };
+    let work = UnitOfWork::new()
+        .with(Write::PutSyncRun(whole.clone()))
+        .with(Write::PutAdvisoryRevision(revision(
+            "osv-npm",
+            &whole.id,
+            "GHSA-0004",
+            10,
+        )?));
+    store
+        .commit(&b, work, audit(&b, "advisory.import", 10)?)
+        .await
+        .map_err(show)?;
+
+    // KEV and EPSS never regress to an older catalogue.
+    let kev = |version: &str| Write::PutKev {
+        source_id: "kev".to_owned(),
+        entries: vec![KevRecord {
+            cve_id: "CVE-2026-0001".to_owned(),
+            date_added: "2026-11-03".to_owned(),
+            catalog_version: version.to_owned(),
+        }],
+    };
+    let epss = |date: &str| -> Result<Write, String> {
+        Ok(Write::PutEpss {
+            source_id: "epss".to_owned(),
+            scores: vec![EpssRecord {
+                cve_id: "CVE-2026-0001".to_owned(),
+                score: EpssPcm::from_pcm(500).map_err(show)?,
+                percentile: EpssPcm::from_pcm(500).map_err(show)?,
+                score_date: date.to_owned(),
+                model_version: "v1".to_owned(),
+            }],
+        })
+    };
+    for write in [
+        kev("2026.12.29"),
+        kev("2026.12.01"),
+        epss("2026-12-29")?,
+        epss("2026-12-01")?,
+    ] {
+        commit_one(store, &b, write, 11).await.map_err(show)?;
+    }
+    let listed = store.kev(&b, "CVE-2026-0001").await.map_err(show)?;
+    ensure!(
+        listed.is_some_and(|k| k.catalog_version == "2026.12.29"),
+        "KEV regressed"
+    );
+    let scored = store.epss(&b, "CVE-2026-0001").await.map_err(show)?;
+    ensure!(
+        scored.is_some_and(|s| s.score_date == "2026-12-29"),
+        "EPSS regressed"
+    );
     Ok(())
 }
 

@@ -88,18 +88,25 @@ fn source(id: &str, kind: AdvisorySourceKind, state: SourceState) -> Write {
     })
 }
 
+/// An open sync run of `source_id`.
 fn sync_run(fixture: &Fixture, source_id: &str) -> SyncRunRecord {
+    let input_sha256 = sha256(source_id.as_bytes());
     SyncRunRecord {
-        id: SyncRunId::derive(&json!({"boundary": fixture.boundary, "source": source_id})).unwrap(),
+        id: SyncRunId::derive(&json!({
+            "boundary": fixture.boundary,
+            "source": source_id,
+            "input_sha256": input_sha256.to_string(),
+        }))
+        .unwrap(),
         source_id: source_id.into(),
-        input_sha256: sha256(source_id.as_bytes()),
+        input_sha256,
         status: SyncStatus::Complete,
         processed: 1,
         skipped: 0,
         quarantined: 0,
         unattached: 0,
         started_at: at_seconds(50),
-        finished_at: Some(at_seconds(60)),
+        finished_at: None,
     }
 }
 
@@ -227,6 +234,8 @@ async fn kev_and_epss_upsert_by_cve_and_report_catalogue_status() {
     };
     commit(&f, kev("2026.12.01")).await.unwrap();
     commit(&f, kev("2026.12.29")).await.unwrap();
+    // Re-importing an older catalogue does not regress the entry (INV-23).
+    commit(&f, kev("2026.11.15")).await.unwrap();
     let stored = f
         .store
         .kev(&f.boundary, "CVE-2026-0001")
@@ -243,21 +252,18 @@ async fn kev_and_epss_upsert_by_cve_and_report_catalogue_status() {
     )
     .await;
     assert!(matches!(epss_into_kev, Err(StoreError::Rejected(_))));
-    commit(
-        &f,
-        Write::PutEpss {
-            source_id: "epss".into(),
-            scores: vec![EpssRecord {
-                cve_id: "CVE-2026-0001".into(),
-                score: EpssPcm::from_pcm(43).unwrap(),
-                percentile: EpssPcm::from_pcm(9_656).unwrap(),
-                score_date: "2026-12-29".into(),
-                model_version: "v2025.03.14".into(),
-            }],
-        },
-    )
-    .await
-    .unwrap();
+    let epss = |date: &str, pcm: u32| Write::PutEpss {
+        source_id: "epss".into(),
+        scores: vec![EpssRecord {
+            cve_id: "CVE-2026-0001".into(),
+            score: EpssPcm::from_pcm(pcm).unwrap(),
+            percentile: EpssPcm::from_pcm(9_656).unwrap(),
+            score_date: date.into(),
+            model_version: "v2025.03.14".into(),
+        }],
+    };
+    commit(&f, epss("2026-12-29", 43)).await.unwrap();
+    commit(&f, epss("2026-12-01", 99)).await.unwrap();
     let score = f
         .store
         .epss(&f.boundary, "CVE-2026-0001")

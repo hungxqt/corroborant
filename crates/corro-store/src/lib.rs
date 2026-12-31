@@ -67,6 +67,13 @@ pub enum Write {
         expected_version: u64,
     },
     /// Appends a link to an engagement's evidence chain if the head still matches.
+    ///
+    /// The idempotency key is checked first: a key already sealed with the
+    /// same content fails with [`StoreError::AlreadySealed`] (carrying the
+    /// existing link), with other content with [`StoreError::IdempotencyConflict`],
+    /// whatever `expected_head` says. Only then does a moved head give
+    /// [`StoreError::Conflict`], on which the caller re-reads the head and
+    /// re-chains (INV-46, INV-50).
     AppendEvidence {
         /// Head the caller read (`None` for an empty chain).
         expected_head: Option<ChainHead>,
@@ -77,8 +84,16 @@ pub enum Write {
     PutEvidenceCheckpoint(EvidenceCheckpoint),
     /// Stores a content-addressed blob (idempotent by BLAKE3).
     PutBlob(BlobWrite),
-    /// Creates or updates a scan run.
+    /// Creates a scan run (insert only): a run with the same id, or the same
+    /// engagement and ordinal, is a [`StoreError::Conflict`].
     PutScanRun(ScanRunRecord),
+    /// Ends a running scan run. The record's `status` must be completed or
+    /// failed and `finished_at` must be set; its engagement, ordinal, target
+    /// and admission time must equal the stored run's (else
+    /// [`StoreError::Integrity`]). A run that already ended is a
+    /// [`StoreError::Conflict`], so a completed run, its coverage and its
+    /// manifest hash are never rewritten (INV-15, INV-100).
+    FinishScanRun(ScanRunRecord),
     /// Stores a producer manifest; a second manifest for the same producer is rejected.
     PutProducerManifest {
         /// Scan run.
@@ -122,25 +137,37 @@ pub enum Write {
     PutRanking(RankingRecord),
     /// Creates or updates an advisory source.
     PutAdvisorySource(AdvisorySourceRecord),
-    /// Stores an advisory revision; the source must be live (INV-21). The
-    /// same revision with the same content is a no-op (INV-23).
+    /// Stores an advisory revision; the source must be live, and the sync run
+    /// must import the same source and either be open or have been created
+    /// by this unit of work (INV-21). The same revision with the same content
+    /// is a no-op; a revision older than the newest stored one is
+    /// [`StoreError::Rejected`] (INV-23).
     PutAdvisoryRevision(AdvisoryRevisionRecord),
-    /// Stores KEV entries; the source must be live.
+    /// Stores KEV entries; the source must be live. An entry never replaces
+    /// one from a newer catalogue version.
     PutKev {
         /// Source.
         source_id: String,
         /// Entries (upserted by CVE).
         entries: Vec<KevRecord>,
     },
-    /// Stores EPSS scores; the source must be live.
+    /// Stores EPSS scores; the source must be live. A score never replaces
+    /// one with a later score date.
     PutEpss {
         /// Source.
         source_id: String,
         /// Scores (upserted by CVE).
         scores: Vec<EpssRecord>,
     },
-    /// Creates or updates a sync run.
+    /// Creates a sync run (insert only): a run with the same id is a
+    /// [`StoreError::Conflict`]. A run created without `finished_at` is open;
+    /// its status and counts are provisional until [`Write::FinishSyncRun`].
     PutSyncRun(SyncRunRecord),
+    /// Ends an open sync run with its final status and counts (INV-22).
+    /// `finished_at` must be set; the source, input hash and start time must
+    /// equal the stored run's (else [`StoreError::Integrity`]). A run that
+    /// already ended is a [`StoreError::Conflict`].
+    FinishSyncRun(SyncRunRecord),
     /// Enqueues a job; an existing job with the same id is left unchanged.
     EnqueueJob(JobSpec),
     /// Stores a retention policy.
@@ -231,6 +258,16 @@ pub enum StoreError {
     /// Stored or submitted data failed an integrity check.
     #[error("integrity violation: {0}")]
     Integrity(String),
+    /// The evidence idempotency key was already sealed with the same content
+    /// (INV-50): nothing was written, and this is the existing link.
+    #[error("already sealed as link {} of {}", .0.seq, .0.engagement)]
+    AlreadySealed(Box<EvidenceLink>),
+    /// The evidence idempotency key was already sealed with different content (INV-50).
+    #[error("idempotency key {key:?} was already sealed with different content")]
+    IdempotencyConflict {
+        /// The reused key.
+        key: String,
+    },
 }
 
 impl StoreError {

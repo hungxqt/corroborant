@@ -187,6 +187,13 @@ pub async fn seal<S: EvidenceStore>(
         .build();
         match store.commit_seal(boundary, work, audit).await {
             Ok(_) => return Ok(link),
+            // The store recognises the key before it compares heads (INV-50).
+            Err(StoreError::AlreadySealed(existing)) => return Ok(*existing),
+            Err(StoreError::IdempotencyConflict { .. }) => {
+                return Err(SealError::IdempotencyConflict(
+                    request.idempotency_key.clone(),
+                ));
+            }
             Err(StoreError::Conflict { .. }) => {
                 // Another writer moved the head, or sealed this key concurrently.
                 if let Some(link) = existing_for_key(

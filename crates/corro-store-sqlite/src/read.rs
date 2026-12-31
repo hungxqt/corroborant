@@ -181,6 +181,16 @@ pub(crate) async fn evidence_link_by_key(
     engagement: &EngagementId,
     idempotency_key: &str,
 ) -> StoreResult<Option<EvidenceLink>> {
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    evidence_link_by_key_in(&mut conn, boundary, engagement, idempotency_key).await
+}
+
+pub(crate) async fn evidence_link_by_key_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+    idempotency_key: &str,
+) -> StoreResult<Option<EvidenceLink>> {
     let row = sqlx::query(concat!(
         "SELECT ",
         evidence_columns!(),
@@ -190,7 +200,7 @@ pub(crate) async fn evidence_link_by_key(
     .bind(boundary.as_str())
     .bind(engagement.as_str())
     .bind(idempotency_key)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .map_err(db_error)?;
     row.as_ref().map(evidence_row).transpose()
@@ -456,6 +466,15 @@ pub(crate) async fn scan_run(
     boundary: &BoundaryId,
     scan_run: &ScanRunId,
 ) -> StoreResult<Option<ScanRunRecord>> {
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    scan_run_in(&mut conn, boundary, scan_run).await
+}
+
+pub(crate) async fn scan_run_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    scan_run: &ScanRunId,
+) -> StoreResult<Option<ScanRunRecord>> {
     let row = sqlx::query(concat!(
         "SELECT ",
         scan_run_columns!(),
@@ -463,7 +482,7 @@ pub(crate) async fn scan_run(
     ))
     .bind(boundary.as_str())
     .bind(scan_run.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .map_err(db_error)?;
     row.as_ref().map(scan_run_row).transpose()
@@ -943,6 +962,15 @@ pub(crate) async fn sync_run(
     boundary: &BoundaryId,
     sync_run: &SyncRunId,
 ) -> StoreResult<Option<SyncRunRecord>> {
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    sync_run_in(&mut conn, boundary, sync_run).await
+}
+
+pub(crate) async fn sync_run_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    sync_run: &SyncRunId,
+) -> StoreResult<Option<SyncRunRecord>> {
     let row = sqlx::query(concat!(
         "SELECT ",
         sync_run_columns!(),
@@ -950,7 +978,7 @@ pub(crate) async fn sync_run(
     ))
     .bind(boundary.as_str())
     .bind(sync_run.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .map_err(db_error)?;
     row.as_ref().map(sync_run_row).transpose()

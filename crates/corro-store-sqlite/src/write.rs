@@ -1,14 +1,22 @@
 //! Write statements, applied inside the caller's transaction.
 
-use corro_model::{AuditLink, BoundaryId, EngagementStatus, EvidenceLink, sha256};
+use corro_model::{AuditLink, BoundaryId, EngagementStatus, EvidenceLink, SyncRunId, sha256};
 use corro_store::{
-    AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, StoreError, StoreResult,
-    Write,
+    AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, ScanStatus, StoreError,
+    StoreResult, SyncRunRecord, Write,
 };
 use sqlx::sqlite::SqliteConnection;
 
 use crate::codec::{self, db_error, int};
 use crate::read;
+
+/// What earlier writes of the same unit of work created.
+#[derive(Debug, Default)]
+pub(crate) struct UnitState {
+    /// Sync runs created by this unit; revisions may name them even when the
+    /// run is created already finished (INV-21).
+    pub(crate) created_sync_runs: Vec<SyncRunId>,
+}
 
 fn rejected(detail: impl Into<String>) -> StoreError {
     StoreError::Rejected(detail.into())
@@ -54,6 +62,7 @@ pub(crate) async fn insert_audit(conn: &mut SqliteConnection, link: &AuditLink) 
 pub(crate) async fn apply(
     conn: &mut SqliteConnection,
     boundary: &BoundaryId,
+    unit: &mut UnitState,
     write: Write,
 ) -> StoreResult<()> {
     let b = boundary.as_str();
@@ -324,11 +333,7 @@ pub(crate) async fn apply(
             sqlx::query(
                 "INSERT INTO scan_run (boundary_id, id, engagement_id, ordinal, target, status, \
                  admitted_at, finished_at, run_manifest_sha256, coverage_status) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT (boundary_id, id) DO UPDATE SET status = excluded.status, \
-                 finished_at = excluded.finished_at, \
-                 run_manifest_sha256 = excluded.run_manifest_sha256, \
-                 coverage_status = excluded.coverage_status",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(b)
             .bind(run.id.as_str())
@@ -342,8 +347,16 @@ pub(crate) async fn apply(
             .bind(run.coverage_status.map(|c| c.as_str()))
             .execute(conn)
             .await
-            .map_err(db_error)?;
+            .map_err(|error| match db_error(error) {
+                StoreError::Conflict { .. } => StoreError::Conflict {
+                    entity: format!("scan run {} (ordinal {})", run.id, run.ordinal),
+                    expected: "absent".to_owned(),
+                    found: "present".to_owned(),
+                },
+                other => other,
+            })?;
         }
+        Write::FinishScanRun(run) => finish_scan_run(conn, boundary, run).await?,
         Write::PutProducerManifest { scan_run, manifest } => {
             require_jcs("producer manifest", &manifest.manifest_jcs)?;
             if sha256(manifest.manifest_jcs.as_bytes()) != manifest.sha256 {
@@ -532,7 +545,9 @@ pub(crate) async fn apply(
             .await
             .map_err(db_error)?;
         }
-        Write::PutAdvisoryRevision(revision) => put_revision(conn, boundary, revision).await?,
+        Write::PutAdvisoryRevision(revision) => {
+            put_revision(conn, boundary, unit, revision).await?
+        }
         Write::PutKev { source_id, entries } => {
             require_live(conn, boundary, &source_id, AdvisorySourceKind::Kev).await?;
             for entry in entries {
@@ -540,7 +555,8 @@ pub(crate) async fn apply(
                     "INSERT INTO kev_entry (boundary_id, cve_id, date_added, catalog_version, \
                      source_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT (boundary_id, cve_id) DO UPDATE \
                      SET date_added = excluded.date_added, \
-                     catalog_version = excluded.catalog_version, source_id = excluded.source_id",
+                     catalog_version = excluded.catalog_version, source_id = excluded.source_id \
+                     WHERE excluded.catalog_version >= kev_entry.catalog_version",
                 )
                 .bind(b)
                 .bind(entry.cve_id.as_str())
@@ -561,7 +577,8 @@ pub(crate) async fn apply(
                      ON CONFLICT (boundary_id, cve_id) DO UPDATE SET \
                      score_pcm = excluded.score_pcm, percentile_pcm = excluded.percentile_pcm, \
                      score_date = excluded.score_date, model_version = excluded.model_version, \
-                     source_id = excluded.source_id",
+                     source_id = excluded.source_id \
+                     WHERE excluded.score_date >= epss_score.score_date",
                 )
                 .bind(b)
                 .bind(score.cve_id.as_str())
@@ -579,10 +596,7 @@ pub(crate) async fn apply(
             sqlx::query(
                 "INSERT INTO sync_run (boundary_id, id, source_id, input_sha256, status, processed, \
                  skipped, quarantined, unattached, started_at, finished_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (boundary_id, id) DO UPDATE \
-                 SET status = excluded.status, processed = excluded.processed, \
-                 skipped = excluded.skipped, quarantined = excluded.quarantined, \
-                 unattached = excluded.unattached, finished_at = excluded.finished_at",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(b)
             .bind(run.id.as_str())
@@ -595,10 +609,19 @@ pub(crate) async fn apply(
             .bind(int(run.unattached)?)
             .bind(run.started_at.to_string())
             .bind(run.finished_at.map(|t| t.to_string()))
-            .execute(conn)
+            .execute(&mut *conn)
             .await
-            .map_err(db_error)?;
+            .map_err(|error| match db_error(error) {
+                StoreError::Conflict { .. } => StoreError::Conflict {
+                    entity: format!("sync run {}", run.id),
+                    expected: "absent".to_owned(),
+                    found: "present".to_owned(),
+                },
+                other => other,
+            })?;
+            unit.created_sync_runs.push(run.id);
         }
+        Write::FinishSyncRun(run) => finish_sync_run(conn, boundary, run).await?,
         Write::EnqueueJob(job) => {
             require_jcs("job idempotency key", &job.idempotency_key)?;
             require_jcs("job payload", &job.payload_jcs)?;
@@ -693,6 +716,23 @@ async fn append_evidence(
     if &link.boundary != boundary {
         return Err(rejected("evidence link belongs to another boundary"));
     }
+    // INV-50: a redelivered seal is recognised by its key before the head is
+    // compared, so a stale head never hides an existing link.
+    if let Some(existing) = read::evidence_link_by_key_in(
+        &mut *conn,
+        boundary,
+        &link.engagement,
+        &link.idempotency_key,
+    )
+    .await?
+    {
+        if existing.content_sha256 == link.content_sha256 {
+            return Err(StoreError::AlreadySealed(Box::new(existing)));
+        }
+        return Err(StoreError::IdempotencyConflict {
+            key: link.idempotency_key,
+        });
+    }
     let entity = format!("evidence chain of {}", link.engagement);
     let current = read::evidence_head_in(&mut *conn, boundary, &link.engagement).await?;
     if current != expected_head {
@@ -737,14 +777,7 @@ async fn append_evidence(
     .bind(link.link_hash.to_string())
     .execute(conn)
     .await
-    .map_err(|error| match db_error(error) {
-        StoreError::Conflict { .. } => StoreError::Conflict {
-            entity: format!("evidence idempotency key {:?}", link.idempotency_key),
-            expected: "unused".to_owned(),
-            found: "already sealed".to_owned(),
-        },
-        other => other,
-    })?;
+    .map_err(db_error)?;
     Ok(())
 }
 
@@ -784,6 +817,101 @@ async fn put_blob(conn: &mut SqliteConnection, b: &str, blob: BlobWrite) -> Stor
     Ok(())
 }
 
+async fn finish_scan_run(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    run: corro_store::ScanRunRecord,
+) -> StoreResult<()> {
+    let entity = format!("scan run {}", run.id);
+    if !matches!(run.status, ScanStatus::Completed | ScanStatus::Failed)
+        || run.finished_at.is_none()
+    {
+        return Err(rejected(format!(
+            "{entity} must end completed or failed, with an end time"
+        )));
+    }
+    let stored = read::scan_run_in(&mut *conn, boundary, &run.id)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(entity.clone()))?;
+    if (
+        &stored.engagement,
+        stored.ordinal,
+        &stored.target,
+        stored.admitted_at,
+    ) != (&run.engagement, run.ordinal, &run.target, run.admitted_at)
+    {
+        return Err(StoreError::Integrity(format!(
+            "{entity} cannot change its engagement, ordinal, target or admission time"
+        )));
+    }
+    if stored.status != ScanStatus::Running {
+        return Err(StoreError::Conflict {
+            entity,
+            expected: ScanStatus::Running.as_str().to_owned(),
+            found: stored.status.as_str().to_owned(),
+        });
+    }
+    sqlx::query(
+        "UPDATE scan_run SET status = ?, finished_at = ?, run_manifest_sha256 = ?, \
+         coverage_status = ? WHERE boundary_id = ? AND id = ? AND status = 'running'",
+    )
+    .bind(run.status.as_str())
+    .bind(run.finished_at.map(|t| t.to_string()))
+    .bind(run.run_manifest_sha256.map(|d| d.to_string()))
+    .bind(run.coverage_status.map(|c| c.as_str()))
+    .bind(boundary.as_str())
+    .bind(run.id.as_str())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn finish_sync_run(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+    run: SyncRunRecord,
+) -> StoreResult<()> {
+    let entity = format!("sync run {}", run.id);
+    if run.finished_at.is_none() {
+        return Err(rejected(format!("{entity} must end with an end time")));
+    }
+    let stored = read::sync_run_in(&mut *conn, boundary, &run.id)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(entity.clone()))?;
+    if (&stored.source_id, stored.input_sha256, stored.started_at)
+        != (&run.source_id, run.input_sha256, run.started_at)
+    {
+        return Err(StoreError::Integrity(format!(
+            "{entity} cannot change its source, input or start time"
+        )));
+    }
+    if stored.finished_at.is_some() {
+        return Err(StoreError::Conflict {
+            entity,
+            expected: "open".to_owned(),
+            found: "finished".to_owned(),
+        });
+    }
+    sqlx::query(
+        "UPDATE sync_run SET status = ?, processed = ?, skipped = ?, quarantined = ?, \
+         unattached = ?, finished_at = ? \
+         WHERE boundary_id = ? AND id = ? AND finished_at IS NULL",
+    )
+    .bind(run.status.as_str())
+    .bind(int(run.processed)?)
+    .bind(int(run.skipped)?)
+    .bind(int(run.quarantined)?)
+    .bind(int(run.unattached)?)
+    .bind(run.finished_at.map(|t| t.to_string()))
+    .bind(boundary.as_str())
+    .bind(run.id.as_str())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
 async fn require_live(
     conn: &mut SqliteConnection,
     boundary: &BoundaryId,
@@ -811,6 +939,7 @@ async fn require_live(
 async fn put_revision(
     conn: &mut SqliteConnection,
     boundary: &BoundaryId,
+    unit: &UnitState,
     revision: AdvisoryRevisionRecord,
 ) -> StoreResult<()> {
     let b = boundary.as_str();
@@ -831,6 +960,20 @@ async fn put_revision(
             "advisory {} does not match its hash",
             revision.advisory_id
         )));
+    }
+    // INV-21: the run that imports the revision reads the same source and has
+    // not ended before this unit of work.
+    let run = read::sync_run_in(&mut *conn, boundary, &revision.sync_run)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("sync run {}", revision.sync_run)))?;
+    if run.source_id != revision.source_id {
+        return Err(rejected(format!(
+            "sync run {} imports source {}, not {}",
+            run.id, run.source_id, revision.source_id
+        )));
+    }
+    if run.finished_at.is_some() && !unit.created_sync_runs.contains(&run.id) {
+        return Err(rejected(format!("sync run {} has ended", run.id)));
     }
     let existing = sqlx::query(
         "SELECT doc_sha256 FROM advisory_revision WHERE boundary_id = ? AND advisory_id = ? \
@@ -855,6 +998,25 @@ async fn put_revision(
             expected: revision.doc_sha256.to_string(),
             found: found.to_string(),
         });
+    }
+    // INV-23: a revision older than the newest stored one is refused here,
+    // inside the write lock, whatever the importer read before.
+    let newest = sqlx::query(
+        "SELECT MAX(modified) AS newest FROM advisory_revision \
+         WHERE boundary_id = ? AND advisory_id = ?",
+    )
+    .bind(b)
+    .bind(revision.advisory_id.as_str())
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    if let Some(newest) = codec::opt_timestamp(&newest, "newest")?
+        && revision.modified < newest
+    {
+        return Err(rejected(format!(
+            "stale revision: advisory {} modified {} is older than the stored {newest}",
+            revision.advisory_id, revision.modified
+        )));
     }
     sqlx::query(
         "INSERT INTO advisory_revision (boundary_id, advisory_id, modified, source_id, doc_sha256, \
