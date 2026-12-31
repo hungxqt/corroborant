@@ -105,8 +105,11 @@ impl WorkQueue for SqliteStore {
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-        let receipt = apply_unit(&mut tx, boundary, work, audit).await?;
+        let (receipt, purged) = apply_unit(&mut tx, boundary, work, audit).await?;
         tx.commit().await.map_err(db_error)?;
+        if purged {
+            self.truncate_wal().await?;
+        }
         Ok(receipt)
     }
 }

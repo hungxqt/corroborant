@@ -20,6 +20,8 @@ pub(crate) struct UnitState {
     pub(crate) created_sync_runs: Vec<SyncRunId>,
     /// CVEs that a `ReplaceKev` of this unit removed from the KEV catalogue.
     pub(crate) kev_removed: Vec<String>,
+    /// Whether this unit purged blob content (triggers WAL truncation after commit).
+    pub(crate) purged: bool,
 }
 
 impl UnitState {
@@ -344,8 +346,8 @@ pub(crate) async fn apply(
             .await
             .map_err(db_error)?;
             let stored = sqlx::query(
-                "SELECT link_hash FROM evidence_checkpoint WHERE boundary_id = ? \
-                 AND engagement_id = ? AND seq = ?",
+                "SELECT link_hash, signer_fp, signature FROM evidence_checkpoint \
+                 WHERE boundary_id = ? AND engagement_id = ? AND seq = ?",
             )
             .bind(b)
             .bind(checkpoint.engagement.as_str())
@@ -358,6 +360,18 @@ pub(crate) async fn apply(
                     "checkpoint {} of {} names a different link",
                     checkpoint.seq, checkpoint.engagement
                 )));
+            }
+            let stored_signer = codec::text(&stored, "signer_fp")?;
+            let stored_sig = codec::bytes(&stored, "signature")?;
+            if stored_signer != checkpoint.signer_fp || stored_sig != checkpoint.signature {
+                return Err(StoreError::Conflict {
+                    entity: format!(
+                        "evidence checkpoint {} of {}",
+                        checkpoint.seq, checkpoint.engagement
+                    ),
+                    expected: format!("signer {}", checkpoint.signer_fp),
+                    found: format!("signer {stored_signer}"),
+                });
             }
         }
         Write::PutBlob(blob) => put_blob(conn, b, blob).await?,
@@ -738,6 +752,8 @@ pub(crate) async fn apply(
                 if exists.is_none() {
                     return Err(StoreError::NotFound(format!("blob {blake3}")));
                 }
+            } else {
+                unit.purged = true;
             }
         }
         other => {

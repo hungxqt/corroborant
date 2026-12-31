@@ -61,6 +61,7 @@ impl SqliteSettings {
             "PRAGMA foreign_keys = ON".to_owned(),
             format!("PRAGMA busy_timeout = {}", self.busy_timeout_ms),
             "PRAGMA trusted_schema = OFF".to_owned(),
+            "PRAGMA secure_delete = ON".to_owned(),
         ]
     }
 
@@ -73,6 +74,7 @@ impl SqliteSettings {
             .foreign_keys(true)
             .busy_timeout(Duration::from_millis(u64::from(self.busy_timeout_ms)))
             .pragma("trusted_schema", "OFF")
+            .pragma("secure_delete", "ON")
     }
 }
 
@@ -187,6 +189,16 @@ impl SqliteStore {
             .await
             .map_err(codec::db_error)
     }
+
+    pub(crate) async fn truncate_wal(&self) -> StoreResult<()> {
+        // Overwrite-on-delete is on per connection; truncate the WAL so
+        // purged bytes do not linger in old frames (M4 m9).
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(codec::db_error)?;
+        Ok(())
+    }
 }
 
 /// Appends the audit link for `draft` inside the current transaction.
@@ -211,7 +223,7 @@ async fn apply_unit(
     boundary: &BoundaryId,
     work: UnitOfWork,
     audit: AuditDraft,
-) -> StoreResult<CommitReceipt> {
+) -> StoreResult<(CommitReceipt, bool)> {
     let mut receipt = None;
     let mut unit = write::UnitState::default();
     for statement in work.into_statements(audit) {
@@ -223,7 +235,9 @@ async fn apply_unit(
             }
         }
     }
-    receipt.ok_or_else(|| corro_store::StoreError::Integrity("no audit statement".into()))
+    let receipt =
+        receipt.ok_or_else(|| corro_store::StoreError::Integrity("no audit statement".into()))?;
+    Ok((receipt, unit.purged))
 }
 
 impl Store for SqliteStore {
@@ -234,8 +248,11 @@ impl Store for SqliteStore {
         audit: AuditDraft,
     ) -> StoreResult<CommitReceipt> {
         let mut tx = self.begin().await?;
-        let receipt = apply_unit(&mut tx, boundary, work, audit).await?;
+        let (receipt, purged) = apply_unit(&mut tx, boundary, work, audit).await?;
         tx.commit().await.map_err(codec::db_error)?;
+        if purged {
+            self.truncate_wal().await?;
+        }
         Ok(receipt)
     }
 
@@ -303,6 +320,40 @@ impl Store for SqliteStore {
         engagement: &EngagementId,
     ) -> StoreResult<Option<EvidenceCheckpoint>> {
         read::latest_evidence_checkpoint(&self.pool, boundary, engagement).await
+    }
+
+    async fn evidence_checkpoints(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> StoreResult<Vec<EvidenceCheckpoint>> {
+        read::evidence_checkpoints(&self.pool, boundary, engagement).await
+    }
+
+    async fn evidence_links_for_blob(
+        &self,
+        boundary: &BoundaryId,
+        blake3: &Blake3Digest,
+    ) -> StoreResult<Vec<(EngagementId, u64)>> {
+        read::evidence_links_for_blob(&self.pool, boundary, blake3).await
+    }
+
+    async fn checkpoint_audit_seq(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+        seq: u64,
+        link_hash: &Digest32,
+    ) -> StoreResult<Option<u64>> {
+        read::checkpoint_audit_seq(&self.pool, boundary, engagement, seq, link_hash).await
+    }
+
+    async fn audit_links_by_action(
+        &self,
+        boundary: &BoundaryId,
+        action: &str,
+    ) -> StoreResult<Vec<AuditLink>> {
+        read::audit_links_by_action(&self.pool, boundary, action).await
     }
 
     async fn get_blob(

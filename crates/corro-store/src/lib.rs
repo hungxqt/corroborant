@@ -416,6 +416,55 @@ pub trait Store: Send + Sync {
         engagement: &EngagementId,
     ) -> impl Future<Output = StoreResult<Option<EvidenceCheckpoint>>> + Send;
 
+    /// Every checkpoint of an engagement, highest sequence number first.
+    /// Backends that do not override this return at most the latest row.
+    fn evidence_checkpoints(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<EvidenceCheckpoint>>> + Send {
+        async move {
+            Ok(self
+                .latest_evidence_checkpoint(boundary, engagement)
+                .await?
+                .into_iter()
+                .collect())
+        }
+    }
+
+    /// Every evidence link referencing `blake3` in `boundary`, by engagement and seq.
+    fn evidence_links_for_blob(
+        &self,
+        boundary: &BoundaryId,
+        blake3: &Blake3Digest,
+    ) -> impl Future<Output = StoreResult<Vec<(EngagementId, u64)>>> + Send {
+        let _ = (boundary, blake3);
+        async { Ok(Vec::new()) }
+    }
+
+    /// The audit sequence number of the `evidence.checkpoint` entry matching
+    /// `(engagement, seq, link_hash)`, if present.
+    fn checkpoint_audit_seq(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+        seq: u64,
+        link_hash: &Digest32,
+    ) -> impl Future<Output = StoreResult<Option<u64>>> + Send {
+        let _ = (boundary, engagement, seq, link_hash);
+        async { Ok(None) }
+    }
+
+    /// Audit links of `boundary` with `action`, by sequence number.
+    fn audit_links_by_action(
+        &self,
+        boundary: &BoundaryId,
+        action: &str,
+    ) -> impl Future<Output = StoreResult<Vec<AuditLink>>> + Send {
+        let _ = (boundary, action);
+        async { Ok(Vec::new()) }
+    }
+
     /// A blob by its BLAKE3 key.
     fn get_blob(
         &self,

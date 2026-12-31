@@ -110,6 +110,52 @@ pub(crate) async fn audit_links(
     rows.iter().map(audit_row).collect()
 }
 
+pub(crate) async fn audit_links_by_action(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    action: &str,
+) -> StoreResult<Vec<AuditLink>> {
+    let rows = sqlx::query(
+        "SELECT boundary_id, seq, prev, at, actor, action, subject, outcome, reason, details_jcs, \
+         link_hash FROM audit_link WHERE boundary_id = ? AND action = ? ORDER BY seq",
+    )
+    .bind(boundary.as_str())
+    .bind(action)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(audit_row).collect()
+}
+
+pub(crate) async fn checkpoint_audit_seq(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+    seq: u64,
+    link_hash: &Digest32,
+) -> StoreResult<Option<u64>> {
+    let rows = sqlx::query(
+        "SELECT seq, details_jcs FROM audit_link \
+         WHERE boundary_id = ? AND action = 'evidence.checkpoint' AND subject = ? \
+         ORDER BY seq DESC",
+    )
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let expected_hash = link_hash.to_string();
+    for row in &rows {
+        let details = codec::jcs_value(row, "details_jcs")?;
+        if details["seq"].as_u64() == Some(seq)
+            && details["link_hash"].as_str() == Some(expected_hash.as_str())
+        {
+            return Ok(Some(codec::uint(row, "seq")?));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn evidence_head_in(
     conn: &mut SqliteConnection,
     boundary: &BoundaryId,
@@ -207,6 +253,17 @@ pub(crate) async fn evidence_link_by_key_in(
     row.as_ref().map(evidence_row).transpose()
 }
 
+fn checkpoint_row(row: &SqliteRow) -> StoreResult<EvidenceCheckpoint> {
+    Ok(EvidenceCheckpoint {
+        engagement: codec::engagement_id(row, "engagement_id")?,
+        seq: codec::uint(row, "seq")?,
+        link_hash: codec::digest(row, "link_hash")?,
+        signer_fp: codec::text(row, "signer_fp")?,
+        signature: codec::bytes(row, "signature")?,
+        created_at: codec::timestamp(row, "created_at")?,
+    })
+}
+
 pub(crate) async fn latest_evidence_checkpoint(
     pool: &SqlitePool,
     boundary: &BoundaryId,
@@ -222,18 +279,49 @@ pub(crate) async fn latest_evidence_checkpoint(
     .fetch_optional(pool)
     .await
     .map_err(db_error)?;
-    row.as_ref()
+    row.as_ref().map(checkpoint_row).transpose()
+}
+
+pub(crate) async fn evidence_checkpoints(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+) -> StoreResult<Vec<EvidenceCheckpoint>> {
+    let rows = sqlx::query(
+        "SELECT engagement_id, seq, link_hash, signer_fp, signature, created_at \
+         FROM evidence_checkpoint WHERE boundary_id = ? AND engagement_id = ? \
+         ORDER BY seq DESC",
+    )
+    .bind(boundary.as_str())
+    .bind(engagement.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(checkpoint_row).collect()
+}
+
+pub(crate) async fn evidence_links_for_blob(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    blake3: &Blake3Digest,
+) -> StoreResult<Vec<(EngagementId, u64)>> {
+    let rows = sqlx::query(
+        "SELECT engagement_id, seq FROM evidence_link \
+         WHERE boundary_id = ? AND content_blake3 = ? ORDER BY engagement_id, seq",
+    )
+    .bind(boundary.as_str())
+    .bind(blake3.to_string())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
         .map(|row| {
-            Ok(EvidenceCheckpoint {
-                engagement: codec::engagement_id(row, "engagement_id")?,
-                seq: codec::uint(row, "seq")?,
-                link_hash: codec::digest(row, "link_hash")?,
-                signer_fp: codec::text(row, "signer_fp")?,
-                signature: codec::bytes(row, "signature")?,
-                created_at: codec::timestamp(row, "created_at")?,
-            })
+            Ok((
+                codec::engagement_id(row, "engagement_id")?,
+                codec::uint(row, "seq")?,
+            ))
         })
-        .transpose()
+        .collect()
 }
 
 pub(crate) async fn get_blob(

@@ -230,6 +230,8 @@ pub mod domains {
     pub const EVIDENCE_LINK: HashDomain = HashDomain::trusted("corro.evidence.link.v1");
     /// Signed evidence checkpoints.
     pub const EVIDENCE_CHECKPOINT: HashDomain = HashDomain::trusted("corro.evidence.checkpoint.v1");
+    /// Signed exported evidence anchors.
+    pub const EVIDENCE_ANCHOR: HashDomain = HashDomain::trusted("corro.evidence-anchor.v1");
     /// Audit chain links.
     pub const AUDIT_LINK: HashDomain = HashDomain::trusted("corro.audit.link.v1");
     /// Genesis predecessor of a boundary's audit chain.
@@ -256,6 +258,7 @@ pub mod domains {
         EVIDENCE_GENESIS,
         EVIDENCE_LINK,
         EVIDENCE_CHECKPOINT,
+        EVIDENCE_ANCHOR,
         AUDIT_LINK,
         AUDIT_GENESIS,
         SBOM_SERIAL,
