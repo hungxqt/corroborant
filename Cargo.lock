@@ -680,12 +680,17 @@ dependencies = [
  "corro-kernel",
  "corro-model",
  "corro-plugin-sdk",
+ "corro-store",
+ "corro-store-sqlite",
+ "corro-testkit",
  "ed25519-dalek",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "wasmtime",
  "wasmtime-wasi",
+ "wat",
 ]
 
 [[package]]

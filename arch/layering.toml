@@ -60,7 +60,7 @@ forbid = ["reqwest", "hyper", "sqlx", "wasmtime"]
 [crate.corro-plugin-host]
 licence = "Apache-2.0"
 deps = ["corro-model", "corro-kernel", "corro-plugin-sdk"]
-dev = ["corro-testkit"]
+dev = ["corro-testkit", "corro-store", "corro-store-sqlite"]
 forbid = ["reqwest", "hyper", "sqlx"]
 
 [crate.corro-advisory]
