@@ -51,6 +51,21 @@ pub struct SchemaSet {
 /// Golden documents, relative to the workspace root.
 pub const GOLDEN_DIR: &str = "crates/corro-export/tests/golden";
 
+/// A schema of a product document (`corro.*`), kept in the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProductSchema {
+    /// The document's `schema` member.
+    pub schema: &'static str,
+    /// The schema file, relative to the workspace root.
+    pub file: &'static str,
+}
+
+/// Product documents with a schema in the repository; validated offline.
+pub const PRODUCT_SCHEMAS: &[ProductSchema] = &[ProductSchema {
+    schema: "corro.scan/v1",
+    file: "crates/corro-export/schemas/corro.scan-v1.schema.json",
+}];
+
 /// A file of the CycloneDX specification repository at tag `$tag`.
 macro_rules! cyclonedx {
     ($tag:literal, $file:literal) => {
@@ -216,7 +231,9 @@ impl fmt::Display for Failure {
 pub struct Report {
     /// Validated documents with their schema set.
     pub validated: Vec<(String, &'static str)>,
-    /// Product documents, which have no official schema.
+    /// Product documents validated against their schema in the repository.
+    pub product_validated: Vec<(String, &'static str)>,
+    /// Product documents without a schema in the repository.
     pub product: Vec<String>,
 }
 
@@ -358,6 +375,89 @@ fn validator(set: &SchemaSet, cache: &Path) -> Result<jsonschema::Validator, Fai
         .map_err(|e| build_error(&e))
 }
 
+/// The repository schema of a product document, by its `schema` member.
+pub fn product_schema_for(document: &Value) -> Option<&'static ProductSchema> {
+    let name = document.get("schema").and_then(Value::as_str)?;
+    PRODUCT_SCHEMAS.iter().find(|schema| schema.schema == name)
+}
+
+fn errors_of(validator: &jsonschema::Validator, document: &Value) -> Vec<String> {
+    validator
+        .iter_errors(document)
+        .map(|error| format!("{error} (at {})", error.instance_path()))
+        .collect()
+}
+
+/// Product documents checked by [`validate_products`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProductCheck {
+    /// Documents valid against their repository schema, with the schema name.
+    pub validated: Vec<(String, &'static str)>,
+    /// Product documents without a repository schema.
+    pub without_schema: Vec<String>,
+}
+
+/// Validates the product documents among `documents` (by index) that have a schema in the
+/// repository. Needs no network. Every product schema must validate at least one document.
+pub fn validate_products(
+    root: &Path,
+    documents: &[(String, Value)],
+    product: &[usize],
+) -> Result<ProductCheck, Vec<Failure>> {
+    let mut check = ProductCheck::default();
+    let mut failures = Vec::new();
+    for schema in PRODUCT_SCHEMAS {
+        let path = root.join(schema.file);
+        let validator = fs::read(&path)
+            .map_err(|e| Failure::Io(format!("{}: {e}", path.display())))
+            .and_then(|bytes| parse(schema.file, &bytes))
+            .and_then(|value| {
+                jsonschema::options()
+                    .should_validate_formats(true)
+                    .build(&value)
+                    .map_err(|e| Failure::Io(format!("{}: {e}", schema.file)))
+            });
+        let validator = match validator {
+            Ok(validator) => validator,
+            Err(failure) => {
+                failures.push(failure);
+                continue;
+            }
+        };
+        let mut used = false;
+        for index in product {
+            let (name, document) = &documents[*index];
+            if product_schema_for(document).map(|s| s.schema) != Some(schema.schema) {
+                continue;
+            }
+            used = true;
+            let errors = errors_of(&validator, document);
+            if errors.is_empty() {
+                check.validated.push((name.clone(), schema.schema));
+            } else {
+                failures.push(Failure::Invalid {
+                    document: name.clone(),
+                    errors,
+                });
+            }
+        }
+        if !used {
+            failures.push(Failure::Unused(schema.schema.to_owned()));
+        }
+    }
+    for index in product {
+        let (name, document) = &documents[*index];
+        if product_schema_for(document).is_none() {
+            check.without_schema.push(name.clone());
+        }
+    }
+    if failures.is_empty() {
+        Ok(check)
+    } else {
+        Err(failures)
+    }
+}
+
 /// Downloads (when needed) and checks every pinned schema, then validates every golden document.
 pub fn run(root: &Path) -> Result<Report, Vec<Failure>> {
     let documents = golden_documents(root).map_err(|f| vec![f])?;
@@ -365,6 +465,13 @@ pub fn run(root: &Path) -> Result<Report, Vec<Failure>> {
     let cache = cache_dir(root);
     let mut report = Report::default();
     let mut failures = Vec::new();
+    match validate_products(root, &documents, &product) {
+        Ok(check) => {
+            report.product_validated = check.validated;
+            report.product = check.without_schema;
+        }
+        Err(product_failures) => failures.extend(product_failures),
+    }
     for set in SETS {
         let validator = match validator(set, &cache) {
             Ok(validator) => validator,
@@ -375,10 +482,7 @@ pub fn run(root: &Path) -> Result<Report, Vec<Failure>> {
         };
         for (_, index) in validated.iter().filter(|(used, _)| used.name == set.name) {
             let (name, document) = &documents[*index];
-            let errors: Vec<String> = validator
-                .iter_errors(document)
-                .map(|error| format!("{error} (at {})", error.instance_path()))
-                .collect();
+            let errors = errors_of(&validator, document);
             if errors.is_empty() {
                 report.validated.push((name.clone(), set.name));
             } else {
@@ -389,7 +493,6 @@ pub fn run(root: &Path) -> Result<Report, Vec<Failure>> {
             }
         }
     }
-    report.product = product.iter().map(|i| documents[*i].0.clone()).collect();
     if failures.is_empty() {
         Ok(report)
     } else {

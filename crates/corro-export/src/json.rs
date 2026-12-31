@@ -7,7 +7,7 @@ use corro_model::{ScanRunId, to_canonical_value_bytes};
 use serde_json::{Value, json};
 
 use crate::input::{
-    Coverage, CoverageEntry, Finding, FindingsReport, RankingPolicy, ScanSummary, Tool,
+    Coverage, CoverageEntry, Finding, FindingsReport, GateResult, RankingPolicy, ScanSummary, Tool,
 };
 use crate::{ExportError, sorted};
 
@@ -111,7 +111,19 @@ pub fn findings(report: &FindingsReport) -> Result<Vec<u8>, ExportError> {
     Ok(to_canonical_value_bytes(&document)?)
 }
 
-/// Writes a scan summary (`corro.scan/v1`).
+fn gate_value(gate: &GateResult) -> Value {
+    json!({
+        "fail_at": gate.fail_at.as_str(),
+        "strict_coverage": gate.strict_coverage,
+        "over_threshold": gate.over_threshold,
+        "review_items": gate.review_items,
+        "result": gate.outcome.as_str(),
+        "exit_code": gate.outcome.exit_code(),
+    })
+}
+
+/// Writes a scan summary (`corro.scan/v1`). The summary of `gate ci` carries the gate
+/// result in `gate`; a plain scan writes `"gate": null`.
 pub fn scan(summary: &ScanSummary) -> Result<Vec<u8>, ExportError> {
     let document = json!({
         "schema": SCAN_SCHEMA,
@@ -125,6 +137,7 @@ pub fn scan(summary: &ScanSummary) -> Result<Vec<u8>, ExportError> {
         "components": summary.components,
         "findings": summary.findings,
         "coverage": coverage_value(&summary.coverage),
+        "gate": summary.gate.as_ref().map(gate_value),
     });
     Ok(to_canonical_value_bytes(&document)?)
 }

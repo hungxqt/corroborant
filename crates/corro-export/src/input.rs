@@ -345,4 +345,90 @@ pub struct ScanSummary {
     pub findings: u64,
     /// Coverage of the run.
     pub coverage: Coverage,
+    /// The gate result, for `gate ci`; `None` for a plain scan.
+    pub gate: Option<GateResult>,
+}
+
+/// How `gate ci` ended (decision 0001 item 5, decision 0003 item 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GateOutcome {
+    /// No finding reaches the threshold and, under strict coverage, the evidence is complete.
+    Pass,
+    /// Under strict coverage, coverage is partial or a review item exists.
+    IncompleteCoverage,
+    /// A finding reaches the threshold; this wins over incomplete coverage.
+    FindingsOverThreshold,
+}
+
+impl GateOutcome {
+    /// `pass`, `incomplete-coverage` or `findings-over-threshold`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::IncompleteCoverage => "incomplete-coverage",
+            Self::FindingsOverThreshold => "findings-over-threshold",
+        }
+    }
+
+    /// The process exit code of the outcome: 0, 3 or 4.
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Pass => 0,
+            Self::IncompleteCoverage => 3,
+            Self::FindingsOverThreshold => 4,
+        }
+    }
+}
+
+/// The gate decision of `gate ci`, written into its `corro.scan/v1` summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateResult {
+    /// The threshold (`--fail-at`).
+    pub fail_at: Severity,
+    /// Whether `--strict-coverage` applied.
+    pub strict_coverage: bool,
+    /// Affected findings whose severity band is at or above the threshold.
+    pub over_threshold: u64,
+    /// Undecided advisory/component pairs: review items, never confirmed findings.
+    pub review_items: u64,
+    /// The outcome.
+    pub outcome: GateOutcome,
+}
+
+impl GateResult {
+    /// Applies the threshold to a run's findings. Only affected findings count against
+    /// `fail_at`. Under strict coverage, partial coverage or any review item makes the run
+    /// incomplete; findings over the threshold win over incomplete coverage.
+    pub fn evaluate(
+        fail_at: Severity,
+        strict_coverage: bool,
+        findings: &[Finding],
+        coverage: CoverageStatus,
+    ) -> Self {
+        let count = |keep: &dyn Fn(&Finding) -> bool| -> u64 {
+            findings
+                .iter()
+                .filter(|finding| keep(finding))
+                .count()
+                .try_into()
+                .unwrap_or(u64::MAX)
+        };
+        let over_threshold = count(&|f| f.status == MatchStatus::Affected && f.severity >= fail_at);
+        let review_items = count(&|f| f.status == MatchStatus::Undecided);
+        let incomplete = coverage == CoverageStatus::Partial || review_items > 0;
+        let outcome = if over_threshold > 0 {
+            GateOutcome::FindingsOverThreshold
+        } else if strict_coverage && incomplete {
+            GateOutcome::IncompleteCoverage
+        } else {
+            GateOutcome::Pass
+        };
+        Self {
+            fail_at,
+            strict_coverage,
+            over_threshold,
+            review_items,
+            outcome,
+        }
+    }
 }

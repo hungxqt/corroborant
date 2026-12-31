@@ -16,8 +16,8 @@ use corro_model::CanonError;
 
 pub use input::{
     CatalogueAge, Checksum, Component, Coverage, CoverageEntry, CoverageStatus, Dependency,
-    DimensionCoverage, Finding, FindingsReport, HashAlgorithm, MatchStatus, Origin, Rank,
-    RankingPolicy, Sbom, ScanSummary, Tool,
+    DimensionCoverage, Finding, FindingsReport, GateOutcome, GateResult, HashAlgorithm,
+    MatchStatus, Origin, Rank, RankingPolicy, Sbom, ScanSummary, Tool,
 };
 
 /// Output formats supported in P0.

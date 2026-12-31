@@ -11,8 +11,9 @@ use std::path::Path;
 use corro_export::json as corro_json;
 use corro_export::{
     CatalogueAge, Checksum, Component, Coverage, CoverageEntry, CoverageStatus, Dependency,
-    DimensionCoverage, ExportError, Finding, FindingsReport, Format, HashAlgorithm, MatchStatus,
-    Origin, Rank, RankingPolicy, Sbom, ScanSummary, Tool, export_findings, export_sbom,
+    DimensionCoverage, ExportError, Finding, FindingsReport, Format, GateOutcome, GateResult,
+    HashAlgorithm, MatchStatus, Origin, Rank, RankingPolicy, Sbom, ScanSummary, Tool,
+    export_findings, export_sbom,
 };
 use corro_model::risk_order::{
     CatalogueState, Catalogues, CvssEvidence, EpssScore, KevListing, RankInput, v1,
@@ -338,6 +339,21 @@ fn summary() -> ScanSummary {
         components: 7,
         findings: 6,
         coverage: coverage(),
+        gate: None,
+    }
+}
+
+/// The summary `gate ci --fail-at high --strict-coverage` writes for the same run.
+fn gate_summary(report: &FindingsReport) -> ScanSummary {
+    let gate = GateResult::evaluate(
+        Severity::High,
+        true,
+        &report.findings,
+        report.coverage.status,
+    );
+    ScanSummary {
+        gate: Some(gate),
+        ..summary()
     }
 }
 
@@ -369,6 +385,10 @@ fn documents(
             export_findings(Format::Json, report).unwrap(),
         ),
         ("demo-app.scan.json", corro_json::scan(summary).unwrap()),
+        (
+            "demo-app.gate.json",
+            corro_json::scan(&gate_summary(report)).unwrap(),
+        ),
         (
             "demo-app.coverage.json",
             corro_json::coverage(&summary.run, &summary.coverage).unwrap(),
@@ -483,4 +503,47 @@ fn formats_apply_only_to_their_document_kind() {
         export_findings(Format::Spdx23, &report()),
         Err(ExportError::UnsupportedFormat { .. })
     ));
+}
+
+#[test]
+fn the_gate_counts_affected_findings_and_treats_review_items_as_incomplete() {
+    let report = report();
+    let affected: Vec<Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.status == MatchStatus::Affected)
+        .cloned()
+        .collect();
+    let review: Vec<Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.status == MatchStatus::Undecided)
+        .cloned()
+        .collect();
+    let (complete, partial) = (CoverageStatus::Complete, CoverageStatus::Partial);
+
+    // Findings over the threshold win over incomplete coverage (exit 4).
+    let over = GateResult::evaluate(Severity::High, true, &report.findings, partial);
+    assert_eq!(over.outcome, GateOutcome::FindingsOverThreshold);
+    assert_eq!((over.over_threshold, over.review_items), (4, 1));
+    assert_eq!(over.outcome.exit_code(), 4);
+
+    // An undecided pair never counts against the threshold, even when its band is critical.
+    let only_review = GateResult::evaluate(Severity::Low, false, &review, complete);
+    assert_eq!(only_review.over_threshold, 0);
+    assert_eq!(only_review.outcome, GateOutcome::Pass);
+
+    // Under strict coverage a review item or partial coverage is incomplete (exit 3).
+    for (findings, coverage) in [(&review, complete), (&Vec::new(), partial)] {
+        let strict = GateResult::evaluate(Severity::Critical, true, findings, coverage);
+        assert_eq!(strict.outcome, GateOutcome::IncompleteCoverage);
+        assert_eq!(strict.outcome.exit_code(), 3);
+    }
+    let low: Vec<Finding> = affected
+        .into_iter()
+        .filter(|f| f.severity < Severity::High)
+        .collect();
+    let pass = GateResult::evaluate(Severity::High, true, &low, complete);
+    assert_eq!(pass.outcome, GateOutcome::Pass);
+    assert_eq!(pass.outcome.exit_code(), 0);
 }

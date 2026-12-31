@@ -1,9 +1,39 @@
 use std::path::{Path, PathBuf};
 
-use xtask::schemas::{Classes, SETS, classify, golden_documents};
+use serde_json::json;
+use xtask::schemas::{
+    Classes, Failure, SETS, classify, golden_documents, product_schema_for, validate_products,
+};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[test]
+fn product_documents_with_a_repository_schema_are_valid_offline() {
+    let root = workspace_root();
+    let documents = golden_documents(&root).unwrap();
+    let Classes { product, .. } = classify(&documents).unwrap();
+    let check = validate_products(&root, &documents, &product).unwrap();
+    let names: Vec<&str> = check.validated.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"demo-app.scan.json"), "{names:?}");
+    assert!(names.contains(&"demo-app.gate.json"), "{names:?}");
+
+    // A gate result whose exit code contradicts its result is refused.
+    let index = documents
+        .iter()
+        .position(|(name, _)| name == "demo-app.gate.json")
+        .unwrap();
+    let mut broken = documents.clone();
+    broken[index].1["gate"]["exit_code"] = json!(0);
+    assert!(product_schema_for(&broken[index].1).is_some());
+    let failures = validate_products(&root, &broken, &product).unwrap_err();
+    assert!(
+        failures.iter().any(
+            |f| matches!(f, Failure::Invalid { document, .. } if document == "demo-app.gate.json")
+        ),
+        "{failures:?}"
+    );
 }
 
 #[test]

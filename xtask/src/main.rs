@@ -132,6 +132,9 @@ fn schemas() -> ExitCode {
             for (document, set) in &report.validated {
                 println!("valid: {document} ({set})");
             }
+            for (document, schema) in &report.product_validated {
+                println!("valid: {document} ({schema}, repository schema)");
+            }
             for document in &report.product {
                 println!("product schema, not validated here: {document}");
             }
