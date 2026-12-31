@@ -99,7 +99,13 @@ fn the_reference_file_lists_exactly_the_accepted_keys() {
 
 #[test]
 fn the_reference_file_is_a_valid_configuration_of_the_defaults() {
-    let config = Config::parse(REFERENCE).unwrap();
+    #[cfg(windows)]
+    let reference = REFERENCE
+        .replace("\"/var/", "\"C:/var/")
+        .replace("\"/opt/", "\"C:/opt/");
+    #[cfg(not(windows))]
+    let reference = REFERENCE;
+    let config = Config::parse(&reference).unwrap();
     let defaults = Config::default();
     assert_eq!(config.gate, defaults.gate);
     assert_eq!(config.sandbox, defaults.sandbox);
@@ -267,4 +273,46 @@ fn a_missing_file_is_reported_as_not_found() {
         .join("corro-config-test-does-not-exist")
         .join("corro.toml");
     assert!(matches!(Config::load(&path), Err(ConfigError::NotFound(_))));
+}
+
+#[test]
+fn relative_or_empty_paths_and_url_credentials_are_refused_without_leaking_secrets() {
+    for text in [
+        "data_dir = \"\"",
+        "data_dir = \"relative/data\"",
+        "[plugins]\ndir = \"\"",
+        "[plugins]\ndir = \"plugins\"",
+        "[plugins]\ntrusted_keys = \"keys.json\"",
+    ] {
+        assert!(Config::parse(text).is_err(), "m17: must refuse {text}");
+    }
+    let http_secret =
+        Config::parse("[advisory.kev]\nurl = \"http://alice:s3cr3t@mirror.example/kev.json\"")
+            .unwrap_err()
+            .to_string();
+    assert!(
+        !http_secret.contains("s3cr3t"),
+        "leaked password: {http_secret}"
+    );
+    assert!(
+        !http_secret.contains("alice"),
+        "leaked username: {http_secret}"
+    );
+
+    let https_secret =
+        Config::parse("[advisory.epss]\nurl = \"https://alice:s3cr3t@mirror.example/epss.gz\"")
+            .unwrap_err()
+            .to_string();
+    assert!(
+        !https_secret.contains("s3cr3t"),
+        "leaked password: {https_secret}"
+    );
+    assert!(
+        !https_secret.contains("alice"),
+        "leaked username: {https_secret}"
+    );
+
+    assert!(
+        Config::parse("[advisory.osv]\nurl = \"https://mirror.example/osv?token=xyz\"").is_err()
+    );
 }

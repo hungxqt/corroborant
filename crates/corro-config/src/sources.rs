@@ -4,7 +4,7 @@
 //! `<osv.url>/<OSV ecosystem>/all.zip`; `osv.ecosystems` names the ecosystems
 //! by their Package-URL type (`cargo`, `npm`, `golang`, `pypi`).
 
-use corro_model::Ecosystem;
+use corro_model::{Ecosystem, redact_url};
 
 use crate::ConfigError;
 use crate::raw::RawAdvisory;
@@ -41,17 +41,40 @@ impl Default for AdvisorySources {
     }
 }
 
-fn https(key: &'static str, value: Option<&String>, default: &str) -> Result<String, ConfigError> {
+fn https(
+    key: &'static str,
+    value: Option<&String>,
+    default: &str,
+    forbid_query: bool,
+) -> Result<String, ConfigError> {
     let Some(value) = value else {
         return Ok(default.to_owned());
     };
-    match url::Url::parse(value) {
-        Ok(parsed) if parsed.scheme() == "https" && parsed.host().is_some() => Ok(value.clone()),
-        _ => Err(ConfigError::NotHttps {
+    let redacted = redact_url(value);
+    let Ok(parsed) = url::Url::parse(value) else {
+        return Err(ConfigError::NotHttps {
             key,
-            value: value.clone(),
-        }),
+            value: redacted,
+        });
+    };
+    if parsed.scheme() != "https" || parsed.host().is_none() {
+        return Err(ConfigError::NotHttps {
+            key,
+            value: redacted,
+        });
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConfigError::UrlHasCredentials {
+            key,
+            value: redacted,
+        });
+    }
+    if forbid_query && (parsed.query().is_some() || parsed.fragment().is_some()) {
+        return Err(ConfigError::Invalid(format!(
+            "{key}: {redacted:?} must not include a query string or fragment"
+        )));
+    }
+    Ok(value.clone())
 }
 
 impl AdvisorySources {
@@ -75,17 +98,19 @@ impl AdvisorySources {
             }
         };
         Ok(Self {
-            osv_url: https("advisory.osv.url", osv.url.as_ref(), DEFAULT_OSV_URL)?,
+            osv_url: https("advisory.osv.url", osv.url.as_ref(), DEFAULT_OSV_URL, true)?,
             osv_ecosystems,
             kev_url: https(
                 "advisory.kev.url",
                 raw.kev.and_then(|s| s.url).as_ref(),
                 DEFAULT_KEV_URL,
+                false,
             )?,
             epss_url: https(
                 "advisory.epss.url",
                 raw.epss.and_then(|s| s.url).as_ref(),
                 DEFAULT_EPSS_URL,
+                false,
             )?,
         })
     }

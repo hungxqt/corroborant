@@ -56,13 +56,29 @@ pub enum ConfigError {
         /// The ceiling.
         ceiling: u64,
     },
-    /// An advisory source URL is not an HTTPS URL.
+    /// An advisory source URL is not an HTTPS URL (redacted; never leaks credentials).
     #[error("{key}: {value:?} is not an HTTPS URL")]
     NotHttps {
         /// The key.
         key: &'static str,
-        /// The configured value.
+        /// The redacted configured value.
         value: String,
+    },
+    /// An advisory source URL contains userinfo credentials (redacted).
+    #[error("{key}: {value:?} must not contain credentials")]
+    UrlHasCredentials {
+        /// The key.
+        key: &'static str,
+        /// The redacted configured value.
+        value: String,
+    },
+    /// A configured path is empty or relative.
+    #[error("{key}: {reason}")]
+    InvalidPath {
+        /// The key.
+        key: &'static str,
+        /// Why it was rejected.
+        reason: &'static str,
     },
     /// An ecosystem name in `advisory.osv.ecosystems` is not a P0 ecosystem.
     #[error(
@@ -155,6 +171,26 @@ impl Default for Config {
     }
 }
 
+fn validate_path(key: &'static str, path: Option<PathBuf>) -> Result<Option<PathBuf>, ConfigError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let text = path.to_string_lossy();
+    if text.trim().is_empty() {
+        return Err(ConfigError::InvalidPath {
+            key,
+            reason: "path must not be empty",
+        });
+    }
+    if !path.is_absolute() {
+        return Err(ConfigError::InvalidPath {
+            key,
+            reason: "path must be absolute",
+        });
+    }
+    Ok(Some(path))
+}
+
 impl Config {
     /// Parses and validates the text of a `corro.toml` file.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
@@ -219,12 +255,12 @@ impl Config {
             profiles.insert(name, settings);
         }
         Ok(Self {
-            data_dir: raw.data_dir,
+            data_dir: validate_path("data_dir", raw.data_dir)?,
             gate,
             sandbox,
             plugins: PluginSettings {
-                dir: plugins.dir,
-                trusted_keys: plugins.trusted_keys,
+                dir: validate_path("plugins.dir", plugins.dir)?,
+                trusted_keys: validate_path("plugins.trusted_keys", plugins.trusted_keys)?,
             },
             advisory,
             retention: RetentionSettings::from_raw(configured),
