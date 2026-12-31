@@ -9,8 +9,9 @@
 //!   is `partial` (INV-22).
 //!
 //! The planner reads stored revisions through a lookup function, so it does not depend on a
-//! storage backend; the importer writes the planned revisions and the counts in one unit of
-//! work.
+//! storage backend. The importer plans the input in batches: it reads a batch, looks up the
+//! newest stored revision of each advisory in it, plans it, takes the planned revisions with
+//! [`OsvImport::take_revisions`] and writes them with the counts so far in one unit of work.
 
 use std::collections::BTreeMap;
 
@@ -151,7 +152,33 @@ impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
 
     /// Plans one document of the input.
     pub fn add(&mut self, document: Document) -> Disposition {
-        let disposition = self.decide(document);
+        match prepare(document) {
+            Ok(parsed) => self.add_parsed(parsed),
+            Err(disposition) => self.reject(disposition),
+        }
+    }
+
+    /// Plans one parsed document.
+    pub fn add_parsed(&mut self, parsed: OsvDocument) -> Disposition {
+        let disposition = self.decide(parsed);
+        self.count(disposition);
+        disposition
+    }
+
+    /// Counts a document that [`prepare`] rejected.
+    pub fn reject(&mut self, disposition: Disposition) -> Disposition {
+        self.count(disposition);
+        disposition
+    }
+
+    /// Continues the counts of an earlier, interrupted run of the same input.
+    #[must_use]
+    pub fn starting_from(mut self, counts: SyncCounts) -> Self {
+        self.counts = counts;
+        self
+    }
+
+    fn count(&mut self, disposition: Disposition) {
         let counter = match disposition {
             Disposition::Stored => &mut self.counts.processed,
             Disposition::Unchanged | Disposition::Older => &mut self.counts.skipped,
@@ -159,23 +186,9 @@ impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
             Disposition::Unattached => &mut self.counts.unattached,
         };
         *counter += 1;
-        disposition
     }
 
-    fn decide(&mut self, document: Document) -> Disposition {
-        let bytes = match document.content {
-            Ok(bytes) => bytes,
-            Err(crate::input::DocumentError::TooLarge) => {
-                return Disposition::Quarantined("too-large");
-            }
-            Err(crate::input::DocumentError::Unreadable(_)) => {
-                return Disposition::Quarantined("unreadable");
-            }
-        };
-        let parsed = match OsvDocument::parse(&bytes) {
-            Ok(parsed) => parsed,
-            Err(problem) => return Disposition::Quarantined(problem.code()),
-        };
+    fn decide(&mut self, parsed: OsvDocument) -> Disposition {
         let record = parsed.record();
         let attached = match self.ecosystem {
             Some(ecosystem) => record.names_ecosystem(osv_ecosystem(ecosystem)),
@@ -220,10 +233,32 @@ impl<F: Fn(&str) -> Option<StoredRevision>> OsvImport<F> {
         self.counts
     }
 
+    /// Takes the revisions planned so far, in input order, once they are about to be written.
+    /// Later documents are then compared with the store, which holds them.
+    pub fn take_revisions(&mut self) -> Vec<OsvDocument> {
+        self.planned.clear();
+        std::mem::take(&mut self.revisions)
+    }
+
     /// Ends the plan: the counts and the revisions to store, in input order.
     pub fn finish(self) -> (SyncCounts, Vec<OsvDocument>) {
         (self.counts, self.revisions)
     }
+}
+
+/// Reads and parses one document; a document that cannot be stored gives its quarantine
+/// disposition.
+pub fn prepare(document: Document) -> Result<OsvDocument, Disposition> {
+    let bytes = match document.content {
+        Ok(bytes) => bytes,
+        Err(crate::input::DocumentError::TooLarge) => {
+            return Err(Disposition::Quarantined("too-large"));
+        }
+        Err(crate::input::DocumentError::Unreadable(_)) => {
+            return Err(Disposition::Quarantined("unreadable"));
+        }
+    };
+    OsvDocument::parse(&bytes).map_err(|problem| Disposition::Quarantined(problem.code()))
 }
 
 #[cfg(test)]

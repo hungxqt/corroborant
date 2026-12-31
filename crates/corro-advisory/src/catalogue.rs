@@ -1,7 +1,6 @@
 //! The advisory catalogue in the store (M6 6.1, 6.4, 6.5).
 //!
-//! Imports write through [`Store::commit`] in one unit of work, with the audit
-//! entry `advisory.import` last:
+//! Imports write through [`Store::commit`], each unit of work closed by its audit entry:
 //!
 //! - an import is identified by `SyncRunId = H({boundary, source, input_sha256})`, so importing
 //!   the same input again is a no-op that returns the stored run;
@@ -11,13 +10,20 @@
 //!   invalid documents are quarantined, and the run is `partial` when anything was quarantined
 //!   or unattached (INV-22).
 //!
+//! An OSV import reads its input twice at most (the digest, then the documents) and commits in
+//! batches bounded by [`ImportLimits`], so its memory does not grow with the size of the dump.
+//! Every batch but the last is written with the run marked `partial` and unfinished
+//! (`finished_at` unset) and the counts so far, under the audit action `advisory.import-batch`;
+//! the last batch finishes the run under `advisory.import`. An unfinished run never counts as an
+//! imported catalogue. Importing the same input again resumes an interrupted run after the
+//! documents its counts cover, so the finished counts equal those of an uninterrupted import.
+//!
 //! Matching and ranking read the stored catalogue: every revision of every advisory that names
 //! the component's package (INV-18), the KEV and EPSS records of its CVEs, and whether each
 //! catalogue was ever imported.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use corro_model::risk_order::{CatalogueState, Catalogues, EpssScore, KevListing, Ranking};
@@ -26,17 +32,16 @@ use corro_model::{
     Purl, SyncRunId, UtcTimestamp, sha256, to_canonical_value_bytes, value_from_slice_strict,
 };
 use corro_store::{
-    AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord, EpssRecord,
-    KevRecord, SourceState as StoredSourceState, Store, StoreError, SyncRunRecord,
-    SyncStatus as StoredSyncStatus, UnitOfWork, Write,
+    AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord,
+    CommitReceipt, EpssRecord, KevRecord, SourceState as StoredSourceState, Store, StoreError,
+    StoreResult, SyncRunRecord, SyncStatus as StoredSyncStatus, UnitOfWork, Write,
 };
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::json;
 
 use crate::document::OsvDocument;
 use crate::epss::{EpssCatalogue, EpssError, parse_epss};
-use crate::import::{ImportRefusal, OsvImport, SourceState, StoredRevision, SyncCounts};
-use crate::input::{InputError, read_osv_input};
+use crate::import::{ImportRefusal, OsvImport, SourceState, StoredRevision, SyncCounts, prepare};
+use crate::input::{InputError, OsvInput, survey};
 use crate::kev::{KevCatalogue, KevError, parse_kev};
 use crate::matching::{AdvisoryMatch, match_component};
 use crate::osv::OsvRecord;
@@ -49,8 +54,10 @@ pub const KEV_SOURCE: &str = "kev";
 pub const EPSS_SOURCE: &str = "epss";
 /// Source id of OSV imports that span several ecosystems.
 pub const OSV_MIXED_SOURCE: &str = "osv";
-/// Audit action of every import.
+/// Audit action of every finished import.
 pub const IMPORT_ACTION: &str = "advisory.import";
+/// Audit action of every batch of an OSV import but the last.
+pub const IMPORT_BATCH_ACTION: &str = "advisory.import-batch";
 
 /// Source id of the OSV catalogue of one ecosystem: `osv-<Package-URL type>`.
 pub fn osv_source_id(ecosystem: Ecosystem) -> String {
@@ -91,6 +98,68 @@ pub enum CatalogueError {
     Id(#[from] IdError),
 }
 
+/// The store calls an import needs; every [`Store`] provides them.
+pub trait CatalogueStore: Send + Sync {
+    /// See [`Store::advisory_sources`].
+    fn import_sources(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisorySourceRecord>>> + Send;
+    /// See [`Store::sync_run`].
+    fn import_run(
+        &self,
+        boundary: &BoundaryId,
+        sync_run: &SyncRunId,
+    ) -> impl Future<Output = StoreResult<Option<SyncRunRecord>>> + Send;
+    /// See [`Store::advisory_revisions`].
+    fn import_revisions(
+        &self,
+        boundary: &BoundaryId,
+        advisory_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRevisionRecord>>> + Send;
+    /// See [`Store::commit`].
+    fn commit_import(
+        &self,
+        boundary: &BoundaryId,
+        work: UnitOfWork,
+        audit: AuditDraft,
+    ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send;
+}
+
+impl<S: Store> CatalogueStore for S {
+    fn import_sources(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisorySourceRecord>>> + Send {
+        self.advisory_sources(boundary)
+    }
+
+    fn import_run(
+        &self,
+        boundary: &BoundaryId,
+        sync_run: &SyncRunId,
+    ) -> impl Future<Output = StoreResult<Option<SyncRunRecord>>> + Send {
+        self.sync_run(boundary, sync_run)
+    }
+
+    fn import_revisions(
+        &self,
+        boundary: &BoundaryId,
+        advisory_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRevisionRecord>>> + Send {
+        self.advisory_revisions(boundary, advisory_id)
+    }
+
+    fn commit_import(
+        &self,
+        boundary: &BoundaryId,
+        work: UnitOfWork,
+        audit: AuditDraft,
+    ) -> impl Future<Output = StoreResult<CommitReceipt>> + Send {
+        self.commit(boundary, work, audit)
+    }
+}
+
 /// Who imports, where and when.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportContext<'a, S> {
@@ -104,6 +173,30 @@ pub struct ImportContext<'a, S> {
     pub now: UtcTimestamp,
 }
 
+/// Bounds of the batches of one OSV import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportLimits {
+    /// Most documents held in one batch.
+    pub batch_documents: usize,
+    /// Most canonical document bytes held in one batch; a single larger document forms a
+    /// batch of its own (documents are capped at [`crate::input::MAX_DOCUMENT_BYTES`]).
+    pub batch_bytes: usize,
+}
+
+impl ImportLimits {
+    /// 1 000 documents or 32 MiB per batch.
+    pub const DEFAULT: Self = Self {
+        batch_documents: 1_000,
+        batch_bytes: 32 << 20,
+    };
+}
+
+impl Default for ImportLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The result of an import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportOutcome {
@@ -113,6 +206,10 @@ pub struct ImportOutcome {
     pub sync_run: SyncRunRecord,
     /// True when the same input had been imported before, so nothing was written.
     pub already_imported: bool,
+    /// Units of work this call committed.
+    pub batches: u64,
+    /// Largest number of canonical document bytes held in one batch.
+    pub peak_batch_bytes: u64,
 }
 
 fn stored_state(state: StoredSourceState) -> SourceState {
@@ -134,33 +231,7 @@ const fn stored_status(counts: &SyncCounts) -> StoredSyncStatus {
 /// The SHA-256 of an import input: the plain digest of a file, or for a directory the digest of
 /// the canonical list `[[name, "sha256:…"], …]` of its documents in name order.
 pub fn input_sha256(path: &Path) -> Result<Digest32, InputError> {
-    let io = |error: std::io::Error| InputError::Io(error.to_string());
-    if std::fs::metadata(path).map_err(io)?.is_dir() {
-        let mut entries = Vec::new();
-        read_osv_input(path, |document| {
-            let digest = match &document.content {
-                Ok(bytes) => sha256(bytes).to_string(),
-                Err(error) => format!("unreadable:{error}"),
-            };
-            entries.push(json!([document.name, digest]));
-        })?;
-        let canonical = to_canonical_value_bytes(&Value::Array(entries))
-            .map_err(|error| InputError::Io(error.to_string()))?;
-        return Ok(sha256(&canonical));
-    }
-    let mut file = File::open(path).map_err(io)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(io)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let mut digest = [0_u8; 32];
-    digest.copy_from_slice(&hasher.finalize()[..]);
-    Ok(Digest32::from_bytes(digest))
+    survey(path, false).map(|surveyed| surveyed.sha256)
 }
 
 fn sync_run_id(
@@ -177,13 +248,13 @@ fn sync_run_id(
 }
 
 /// The stored source, or a new live one to create with the import.
-async fn source<S: Store>(
+async fn source<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     id: &str,
     kind: AdvisorySourceKind,
     ecosystem: Option<Ecosystem>,
 ) -> Result<(AdvisorySourceRecord, bool), CatalogueError> {
-    let sources = context.store.advisory_sources(context.boundary).await?;
+    let sources = context.store.import_sources(context.boundary).await?;
     if let Some(existing) = sources.into_iter().find(|s| s.id == id) {
         return Ok((existing, false));
     }
@@ -219,10 +290,11 @@ pub fn package_key(osv_ecosystem_name: &str, name: &str) -> String {
 /// of every entry that names it, in document order.
 fn affected_rows(document: &OsvDocument) -> Result<Vec<AdvisoryAffected>, CatalogueError> {
     let value = value_from_slice_strict(document.canonical())?;
-    let mut rows: BTreeMap<(String, String), (Vec<Value>, Vec<Value>)> = BTreeMap::new();
+    let mut rows: BTreeMap<(String, String), (Vec<serde_json::Value>, Vec<serde_json::Value>)> =
+        BTreeMap::new();
     let entries = value
         .get("affected")
-        .and_then(Value::as_array)
+        .and_then(serde_json::Value::as_array)
         .cloned()
         .unwrap_or_default();
     for entry in entries {
@@ -230,15 +302,15 @@ fn affected_rows(document: &OsvDocument) -> Result<Vec<AdvisoryAffected>, Catalo
             continue;
         };
         let (Some(ecosystem), Some(name)) = (
-            package.get("ecosystem").and_then(Value::as_str),
-            package.get("name").and_then(Value::as_str),
+            package.get("ecosystem").and_then(serde_json::Value::as_str),
+            package.get("name").and_then(serde_json::Value::as_str),
         ) else {
             continue;
         };
         let key = (ecosystem.to_owned(), package_key(ecosystem, name));
         let (ranges, versions) = rows.entry(key).or_default();
         for (field, out) in [("ranges", ranges), ("versions", versions)] {
-            if let Some(list) = entry.get(field).and_then(Value::as_array) {
+            if let Some(list) = entry.get(field).and_then(serde_json::Value::as_array) {
                 out.extend(list.iter().cloned());
             }
         }
@@ -248,14 +320,14 @@ fn affected_rows(document: &OsvDocument) -> Result<Vec<AdvisoryAffected>, Catalo
             Ok(AdvisoryAffected {
                 ecosystem,
                 package,
-                ranges_jcs: jcs_text(&Value::Array(ranges))?,
-                versions_jcs: jcs_text(&Value::Array(versions))?,
+                ranges_jcs: jcs_text(&serde_json::Value::Array(ranges))?,
+                versions_jcs: jcs_text(&serde_json::Value::Array(versions))?,
             })
         })
         .collect()
 }
 
-fn jcs_text(value: &Value) -> Result<String, CatalogueError> {
+fn jcs_text(value: &serde_json::Value) -> Result<String, CatalogueError> {
     let bytes = to_canonical_value_bytes(value)?;
     // Canonical JSON is UTF-8 by construction.
     Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -282,14 +354,20 @@ fn revision_record(
     })
 }
 
+/// A run as written after a batch: finished with its final status, or unfinished and partial.
 fn sync_record(
     id: SyncRunId,
     source_id: &str,
     input: Digest32,
     counts: SyncCounts,
-    status: StoredSyncStatus,
-    now: UtcTimestamp,
+    started_at: UtcTimestamp,
+    finished_at: Option<UtcTimestamp>,
 ) -> SyncRunRecord {
+    let status = if finished_at.is_some() {
+        stored_status(&counts)
+    } else {
+        StoredSyncStatus::Partial
+    };
     SyncRunRecord {
         id,
         source_id: source_id.to_owned(),
@@ -299,30 +377,37 @@ fn sync_record(
         skipped: counts.skipped,
         quarantined: counts.quarantined,
         unattached: counts.unattached,
-        started_at: now,
-        finished_at: Some(now),
+        started_at,
+        finished_at,
     }
 }
 
-async fn commit_import<S: Store>(
+/// One unit of work of an import: the source when it is new, the run, then the writes; the
+/// audit entry closes it.
+async fn commit_batch<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
-    source: &AdvisorySourceRecord,
-    create_source: bool,
-    sync_run: SyncRunRecord,
+    source: Option<&AdvisorySourceRecord>,
+    sync_run: &SyncRunRecord,
     writes: Vec<Write>,
-) -> Result<ImportOutcome, CatalogueError> {
+    batch: u64,
+) -> Result<(), CatalogueError> {
     let mut work = UnitOfWork::new();
-    if create_source {
+    if let Some(source) = source {
         work.push(Write::PutAdvisorySource(source.clone()));
     }
     work.push(Write::PutSyncRun(sync_run.clone()));
     for write in writes {
         work.push(write);
     }
+    let action = if sync_run.finished_at.is_some() {
+        IMPORT_ACTION
+    } else {
+        IMPORT_BATCH_ACTION
+    };
     let audit = AuditDraft::new(
         context.actor.clone(),
-        IMPORT_ACTION,
-        source.id.clone(),
+        action,
+        sync_run.source_id.clone(),
         AuditOutcome::Recorded,
         context.now,
     )
@@ -334,62 +419,88 @@ async fn commit_import<S: Store>(
         "skipped": sync_run.skipped,
         "quarantined": sync_run.quarantined,
         "unattached": sync_run.unattached,
+        "batch": batch,
     }));
-    context.store.commit(context.boundary, work, audit).await?;
+    context
+        .store
+        .commit_import(context.boundary, work, audit)
+        .await?;
+    Ok(())
+}
+
+/// Commits a whole import (KEV, EPSS) in one unit of work.
+async fn commit_import<S: CatalogueStore>(
+    context: &ImportContext<'_, S>,
+    source: &AdvisorySourceRecord,
+    create_source: bool,
+    sync_run: SyncRunRecord,
+    writes: Vec<Write>,
+) -> Result<ImportOutcome, CatalogueError> {
+    commit_batch(
+        context,
+        create_source.then_some(source),
+        &sync_run,
+        writes,
+        1,
+    )
+    .await?;
     Ok(ImportOutcome {
         source_id: source.id.clone(),
         sync_run,
         already_imported: false,
+        batches: 1,
+        peak_batch_bytes: 0,
     })
 }
 
-async fn previous_run<S: Store>(
+fn already_imported(source_id: &str, sync_run: SyncRunRecord) -> ImportOutcome {
+    ImportOutcome {
+        source_id: source_id.to_owned(),
+        sync_run,
+        already_imported: true,
+        batches: 0,
+        peak_batch_bytes: 0,
+    }
+}
+
+/// The stored run of a whole-input import (KEV, EPSS), which is never left unfinished.
+async fn previous_run<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     source_id: &str,
     id: &SyncRunId,
 ) -> Result<Option<ImportOutcome>, CatalogueError> {
     Ok(context
         .store
-        .sync_run(context.boundary, id)
+        .import_run(context.boundary, id)
         .await?
-        .map(|sync_run| ImportOutcome {
-            source_id: source_id.to_owned(),
-            sync_run,
-            already_imported: true,
-        }))
+        .map(|sync_run| already_imported(source_id, sync_run)))
 }
 
-/// Imports OSV advisories from an `all.zip`, a directory or one JSON file.
+/// Imports OSV advisories from an `all.zip`, a directory or one JSON file, in batches bounded
+/// by [`ImportLimits::DEFAULT`].
 ///
 /// `ecosystem` names the source's ecosystem. Without it, the source is inferred from the
 /// documents: `osv-<type>` when they name exactly one P0 ecosystem, otherwise the mixed source
 /// `osv`, which counts as a catalogue for no ecosystem.
-pub async fn import_osv<S: Store>(
+pub async fn import_osv<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     ecosystem: Option<Ecosystem>,
     path: &Path,
 ) -> Result<ImportOutcome, CatalogueError> {
-    // First pass: the advisory ids and the ecosystems the input names.
-    let mut ids = BTreeSet::new();
-    let mut named = BTreeSet::new();
-    read_osv_input(path, |document| {
-        if let Ok(parsed) = document.content.as_deref().map(OsvRecord::from_json)
-            && let Ok(record) = parsed
-        {
-            for entry in &record.affected {
-                if let Some(e) = entry
-                    .package
-                    .as_ref()
-                    .and_then(|p| from_osv_ecosystem(&p.ecosystem))
-                {
-                    named.insert(e);
-                }
-            }
-            ids.insert(record.id);
-        }
-    })?;
+    import_osv_with(context, ecosystem, path, ImportLimits::DEFAULT).await
+}
+
+/// [`import_osv`] with explicit batch bounds.
+pub async fn import_osv_with<S: CatalogueStore>(
+    context: &ImportContext<'_, S>,
+    ecosystem: Option<Ecosystem>,
+    path: &Path,
+    limits: ImportLimits,
+) -> Result<ImportOutcome, CatalogueError> {
+    // First read: the input digest, and the ecosystems when the caller named none.
+    let surveyed = survey(path, ecosystem.is_none())?;
     let ecosystem = ecosystem.or_else(|| {
-        let mut iter = named.iter();
+        let mut iter = surveyed.ecosystems.iter();
         match (iter.next(), iter.next()) {
             (Some(only), None) => Some(*only),
             _ => None,
@@ -398,54 +509,128 @@ pub async fn import_osv<S: Store>(
     let source_id = ecosystem.map_or_else(|| OSV_MIXED_SOURCE.to_owned(), osv_source_id);
     let (source, create) = source(context, &source_id, AdvisorySourceKind::Osv, ecosystem).await?;
     require_live(&source)?;
-    let input = input_sha256(path)?;
+    let input = surveyed.sha256;
     let run_id = sync_run_id(context.boundary, &source_id, input)?;
-    if let Some(outcome) = previous_run(context, &source_id, &run_id).await? {
-        return Ok(outcome);
-    }
-    let mut newest: BTreeMap<String, StoredRevision> = BTreeMap::new();
-    for id in &ids {
-        let revisions = context
-            .store
-            .advisory_revisions(context.boundary, id)
-            .await?;
-        if let Some(last) = revisions.last() {
-            newest.insert(
-                id.clone(),
-                StoredRevision {
-                    modified: last.modified,
-                    sha256: last.doc_sha256,
+    let (counts, started_at) = match context.store.import_run(context.boundary, &run_id).await? {
+        Some(run) if run.finished_at.is_some() => return Ok(already_imported(&source_id, run)),
+        // An interrupted run of the same input: resume after the documents it counted.
+        Some(run) => (
+            SyncCounts {
+                processed: run.processed,
+                skipped: run.skipped,
+                quarantined: run.quarantined,
+                unattached: run.unattached,
+            },
+            run.started_at,
+        ),
+        None => (SyncCounts::default(), context.now),
+    };
+
+    // Second read: the documents, in name order, one batch at a time.
+    let mut documents = OsvInput::open(path)?;
+    documents
+        .skip_documents(counts.processed + counts.skipped + counts.quarantined + counts.unattached);
+    let newest: RefCell<BTreeMap<String, StoredRevision>> = RefCell::new(BTreeMap::new());
+    let mut plan = OsvImport::new(stored_state(source.state), ecosystem, |id: &str| {
+        newest.borrow().get(id).copied()
+    })?
+    .starting_from(counts);
+    let mut create_source = create.then_some(&source);
+    let mut pending: Option<OsvDocument> = None;
+    let mut batches = 0_u64;
+    let mut peak_batch_bytes = 0_u64;
+    loop {
+        let mut batch: Vec<OsvDocument> = Vec::new();
+        let mut held = 0_usize;
+        let mut exhausted = false;
+        loop {
+            let parsed = match pending.take() {
+                Some(parsed) => parsed,
+                None => match documents.next() {
+                    None => {
+                        exhausted = true;
+                        break;
+                    }
+                    Some(document) => match prepare(document) {
+                        Ok(parsed) => parsed,
+                        Err(disposition) => {
+                            plan.reject(disposition);
+                            continue;
+                        }
+                    },
                 },
-            );
+            };
+            let size = parsed.canonical().len();
+            let full = batch.len() >= limits.batch_documents
+                || held.saturating_add(size) > limits.batch_bytes;
+            if !batch.is_empty() && full {
+                pending = Some(parsed);
+                break;
+            }
+            held += size;
+            batch.push(parsed);
+        }
+        peak_batch_bytes = peak_batch_bytes.max(held as u64);
+
+        // The newest stored revision of every advisory in the batch; earlier batches are
+        // committed, so the store holds them.
+        let ids: BTreeSet<String> = batch.iter().map(|doc| doc.record().id.clone()).collect();
+        let mut found = BTreeMap::new();
+        for id in ids {
+            let revisions = context
+                .store
+                .import_revisions(context.boundary, &id)
+                .await?;
+            if let Some(last) = revisions.last() {
+                found.insert(
+                    id,
+                    StoredRevision {
+                        modified: last.modified,
+                        sha256: last.doc_sha256,
+                    },
+                );
+            }
+        }
+        *newest.borrow_mut() = found;
+        for parsed in batch {
+            plan.add_parsed(parsed);
+        }
+        let revisions = plan.take_revisions();
+        if revisions.is_empty() && !exhausted {
+            // Nothing to write: the next commit carries these counts.
+            continue;
+        }
+        let writes = revisions
+            .iter()
+            .map(|document| {
+                revision_record(document, &source_id, &run_id).map(Write::PutAdvisoryRevision)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(revisions);
+        let sync_run = sync_record(
+            run_id.clone(),
+            &source_id,
+            input,
+            plan.counts(),
+            started_at,
+            exhausted.then_some(context.now),
+        );
+        batches += 1;
+        commit_batch(context, create_source.take(), &sync_run, writes, batches).await?;
+        if exhausted {
+            return Ok(ImportOutcome {
+                source_id,
+                sync_run,
+                already_imported: false,
+                batches,
+                peak_batch_bytes,
+            });
         }
     }
-    // Second pass: plan every document against the stored revisions.
-    let mut plan = OsvImport::new(stored_state(source.state), ecosystem, |id: &str| {
-        newest.get(id).copied()
-    })?;
-    read_osv_input(path, |document| {
-        plan.add(document);
-    })?;
-    let (counts, revisions) = plan.finish();
-    let writes = revisions
-        .iter()
-        .map(|document| {
-            revision_record(document, &source_id, &run_id).map(Write::PutAdvisoryRevision)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let sync_run = sync_record(
-        run_id,
-        &source_id,
-        input,
-        counts,
-        stored_status(&counts),
-        context.now,
-    );
-    commit_import(context, &source, create, sync_run, writes).await
 }
 
 /// Imports the KEV catalogue from the bytes of its JSON feed.
-pub async fn import_kev<S: Store>(
+pub async fn import_kev<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     bytes: &[u8],
 ) -> Result<ImportOutcome, CatalogueError> {
@@ -463,11 +648,6 @@ pub async fn import_kev<S: Store>(
         quarantined: catalogue.quarantined as u64,
         unattached: 0,
     };
-    let status = if catalogue.is_complete() {
-        StoredSyncStatus::Complete
-    } else {
-        StoredSyncStatus::Partial
-    };
     let entries = catalogue
         .entries
         .iter()
@@ -477,7 +657,19 @@ pub async fn import_kev<S: Store>(
             catalog_version: catalogue.catalog_version.clone(),
         })
         .collect();
-    let sync_run = sync_record(run_id, KEV_SOURCE, input, counts, status, context.now);
+    let mut sync_run = sync_record(
+        run_id,
+        KEV_SOURCE,
+        input,
+        counts,
+        context.now,
+        Some(context.now),
+    );
+    sync_run.status = if catalogue.is_complete() {
+        StoredSyncStatus::Complete
+    } else {
+        StoredSyncStatus::Partial
+    };
     let write = Write::PutKev {
         source_id: KEV_SOURCE.to_owned(),
         entries,
@@ -486,7 +678,7 @@ pub async fn import_kev<S: Store>(
 }
 
 /// Imports EPSS scores from the bytes of a CSV or CSV.gz file.
-pub async fn import_epss<S: Store>(
+pub async fn import_epss<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     bytes: &[u8],
 ) -> Result<ImportOutcome, CatalogueError> {
@@ -504,11 +696,6 @@ pub async fn import_epss<S: Store>(
         quarantined: catalogue.quarantined as u64,
         unattached: 0,
     };
-    let status = if catalogue.is_complete() {
-        StoredSyncStatus::Complete
-    } else {
-        StoredSyncStatus::Partial
-    };
     let scores = catalogue
         .scores
         .iter()
@@ -520,7 +707,19 @@ pub async fn import_epss<S: Store>(
             model_version: catalogue.model_version.clone(),
         })
         .collect();
-    let sync_run = sync_record(run_id, EPSS_SOURCE, input, counts, status, context.now);
+    let mut sync_run = sync_record(
+        run_id,
+        EPSS_SOURCE,
+        input,
+        counts,
+        context.now,
+        Some(context.now),
+    );
+    sync_run.status = if catalogue.is_complete() {
+        StoredSyncStatus::Complete
+    } else {
+        StoredSyncStatus::Partial
+    };
     let write = Write::PutEpss {
         source_id: EPSS_SOURCE.to_owned(),
         scores,
@@ -560,7 +759,8 @@ impl CatalogueCoverage {
     }
 }
 
-/// Reads which catalogues were ever imported. An import counts when its run did not fail; the
+/// Reads which catalogues were ever imported. An import counts when its latest run finished
+/// and did not fail; an unfinished (interrupted or running) import does not count, and the
 /// mixed OSV source counts for no ecosystem.
 pub async fn coverage<S: Store>(
     store: &S,
@@ -568,13 +768,13 @@ pub async fn coverage<S: Store>(
 ) -> Result<CatalogueCoverage, CatalogueError> {
     let mut out = CatalogueCoverage::default();
     for status in store.catalogue_status(boundary).await? {
-        let Some(run) = status
+        let Some(at) = status
             .latest_sync
             .filter(|run| run.status != StoredSyncStatus::Failed)
+            .and_then(|run| run.finished_at)
         else {
             continue;
         };
-        let at = run.finished_at.unwrap_or(run.started_at);
         match status.source.kind {
             AdvisorySourceKind::Osv => {
                 if let Some(ecosystem) = status
