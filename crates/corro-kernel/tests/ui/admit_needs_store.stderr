@@ -1,0 +1,20 @@
+error[E0277]: the trait bound `NoAudit: corro_store::Store` is not satisfied
+  --> tests/ui/admit_needs_store.rs:13:13
+   |
+12 |         .admit(
+   |          ----- required by a bound introduced by this call
+13 |             &NoAudit,
+   |             ^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `corro_store::Store` is not implemented for `NoAudit`
+  --> tests/ui/admit_needs_store.rs:6:1
+   |
+ 6 | struct NoAudit;
+   | ^^^^^^^^^^^^^^
+note: required by a bound in `ExecutionGate::admit`
+  --> src/gate.rs
+   |
+   | impl ExecutionGate {
+...
+   |     pub async fn admit<A: Action, S: Store>(
+   |                                      ^^^^^ required by this bound in `ExecutionGate::admit`

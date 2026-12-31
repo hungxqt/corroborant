@@ -9,4 +9,5 @@ fn tokens_cannot_be_forged() {
     cases.compile_fail("tests/ui/forge_authorization.rs");
     cases.compile_fail("tests/ui/foreign_action.rs");
     cases.compile_fail("tests/ui/clone_permit.rs");
+    cases.compile_fail("tests/ui/admit_needs_store.rs");
 }

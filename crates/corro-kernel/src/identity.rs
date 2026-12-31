@@ -24,8 +24,6 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::authz::Credential;
-
 const KEY_FILE_HEADER: &str = "corro-ed25519-secret-v1";
 
 /// Identity errors.
@@ -235,19 +233,6 @@ pub fn init_plan(
         operator,
         work,
     })
-}
-
-/// The credential presented by a loaded key, with the record enrolled for it.
-pub fn presented_credential(key: &OperatorKey, enrolled: Option<CredentialRecord>) -> Credential {
-    let kind = enrolled
-        .as_ref()
-        .map_or(CredentialKind::LocalKey, |record| record.kind);
-    Credential {
-        presented_key_sha256: key.fingerprint(),
-        enrolled,
-        kind: kind.as_str().to_owned(),
-        recovery: false,
-    }
 }
 
 #[cfg(test)]

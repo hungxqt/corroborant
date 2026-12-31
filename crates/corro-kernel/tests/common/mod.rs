@@ -2,11 +2,14 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
-use corro_kernel::authz::{Authorizer, Credential, Principal, ResourceRef};
-use corro_kernel::identity::{OperatorKey, init_plan, presented_credential};
+pub mod hooked;
+
+use corro_kernel::authn::{Authenticated, authenticate, initialise};
+use corro_kernel::authz::{Authorizer, ResourceRef};
+use corro_kernel::identity::OperatorKey;
 use corro_kernel::{Authorization, Authorized, Operation, ScaAnalyze, aup};
-use corro_model::{AuditDraft, AuditOutcome, BoundaryId, PrincipalId, UtcTimestamp};
-use corro_store::{AupAcceptance, PrincipalKind, Role, Store, UnitOfWork, Write};
+use corro_model::{BoundaryId, PrincipalId, UtcTimestamp};
+use corro_store::{Role, Store};
 use corro_store_sqlite::SqliteStore;
 use corro_testkit::at_seconds;
 
@@ -26,50 +29,29 @@ pub async fn world() -> World {
         .unwrap();
     let install = OperatorKey::from_secret(&[1; 32]);
     let operator_key = OperatorKey::from_secret(&[2; 32]);
-    let plan = init_plan(&install, &operator_key, "Alice", at_seconds(1)).unwrap();
-    let audit = AuditDraft::new(
-        plan.deployment_operator.clone(),
-        "boundary.init",
-        plan.boundary.as_str(),
-        AuditOutcome::Allowed,
-        at_seconds(1),
-    );
-    store
-        .commit(&plan.boundary, plan.work, audit)
+    let initialised = initialise(&store, &install, &operator_key, "Alice", at_seconds(1))
         .await
         .unwrap();
     World {
         _dir: dir,
         store,
-        boundary: plan.boundary,
-        operator: plan.operator,
+        boundary: initialised.boundary,
+        operator: initialised.operator,
         operator_key,
         authorizer: Authorizer::built_in().unwrap(),
     }
 }
 
 impl World {
-    pub async fn principal(&self) -> Principal {
-        let roles = self
-            .store
-            .role_bindings(&self.boundary, &self.operator)
-            .await
-            .unwrap();
-        Principal {
-            id: self.operator.clone(),
-            kind: PrincipalKind::Human,
-            roles,
-            member: true,
-        }
+    /// The operator's identity, loaded by the kernel.
+    pub async fn who(&self) -> Authenticated {
+        self.who_at(at_seconds(2)).await
     }
 
-    pub async fn credential(&self) -> Credential {
-        let enrolled = self
-            .store
-            .credential(&self.boundary, &self.operator_key.fingerprint())
+    pub async fn who_at(&self, now: UtcTimestamp) -> Authenticated {
+        authenticate(&self.store, &self.boundary, &self.operator_key, now)
             .await
-            .unwrap();
-        presented_credential(&self.operator_key, enrolled)
+            .unwrap()
     }
 
     pub fn resource(&self) -> ResourceRef {
@@ -81,54 +63,35 @@ impl World {
     pub async fn authorized(&self, operation: Operation) -> Authorized {
         self.authorizer
             .decide_operation(
-                &self.principal().await,
-                &self.credential().await,
+                &self.who().await,
                 operation,
                 &self.resource(),
+                at_seconds(2),
             )
             .unwrap()
     }
 
     pub async fn accept_aup(&self) {
-        let current = aup::current();
-        let acceptance = AupAcceptance {
-            principal: self.operator.clone(),
-            aup_version: current.version.to_owned(),
-            aup_sha256: current.sha256,
-            accepted_at: at_seconds(2),
-        };
-        let audit = AuditDraft::new(
-            self.operator.clone(),
-            "aup.accept",
-            current.version,
-            AuditOutcome::Allowed,
+        let authorized = self.authorized(Operation::AupAccept).await;
+        aup::record_acceptance(
+            &self.store,
+            &authorized,
+            aup::current().version,
             at_seconds(2),
-        );
-        self.store
-            .commit(
-                &self.boundary,
-                UnitOfWork::new().with(Write::PutAupAcceptance(acceptance)),
-                audit,
-            )
-            .await
-            .unwrap();
+        )
+        .await
+        .unwrap();
     }
 
-    pub async fn sca_authorization(&self) -> Authorization<ScaAnalyze> {
+    /// A gated authorisation decided at `now`, after the acceptable-use check.
+    pub async fn sca_authorization_at(&self, now: UtcTimestamp) -> Authorization<ScaAnalyze> {
         let authorization = self
             .authorizer
-            .decide::<ScaAnalyze>(
-                &self.principal().await,
-                &self.credential().await,
-                &self.resource(),
-            )
+            .decide::<ScaAnalyze>(&self.who_at(now).await, &self.resource(), now)
             .unwrap();
-        let acceptances = self
-            .store
-            .aup_acceptances(&self.boundary, &self.operator)
+        aup::accept_for(&self.store, authorization, now)
             .await
-            .unwrap();
-        aup::accept_for(authorization, &acceptances, &aup::current()).unwrap()
+            .unwrap()
     }
 
     pub async fn audit_seq(&self) -> u64 {

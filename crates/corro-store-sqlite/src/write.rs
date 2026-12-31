@@ -266,6 +266,23 @@ pub(crate) async fn apply(
                 };
             }
         }
+        Write::AssertEngagementVersion {
+            engagement,
+            expected_version,
+        } => {
+            let found = read::get_engagement_in(conn, boundary, &engagement).await?;
+            match found {
+                None => return Err(StoreError::NotFound(format!("engagement {engagement}"))),
+                Some(found) if found.version != expected_version => {
+                    return Err(StoreError::version_conflict(
+                        format!("engagement {engagement}"),
+                        Some(expected_version),
+                        Some(found.version),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
         Write::AppendEvidence {
             expected_head,
             link,

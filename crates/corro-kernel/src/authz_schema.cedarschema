@@ -1,0 +1,24 @@
+// Entities and actions of corro.authz/v1 (see authz_policy.cedar).
+namespace Corro {
+    entity Role;
+    entity Principal in [Role] {
+        kind: String,
+    };
+    entity Boundary;
+
+    type RequestContext = {
+        family: String,
+        assigned_by_scheduler: Bool,
+    };
+
+    action "sca.analyze", "boundary.init", "aup.accept", "engagement.create",
+        "engagement.activate", "engagement.complete", "engagement.archive", "engagement.read",
+        "scope.test", "findings.read", "sbom.export", "gate.ci", "vuln.import", "vuln.sync",
+        "vuln.read", "evidence.verify", "evidence.anchor", "audit.verify", "retention.run",
+        "retention.load-policy"
+        appliesTo {
+            principal: [Principal],
+            resource: [Boundary],
+            context: RequestContext,
+        };
+}

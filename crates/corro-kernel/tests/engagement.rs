@@ -5,8 +5,8 @@
 mod common;
 
 use common::{ts, world};
-use corro_kernel::authz::Principal;
-use corro_kernel::identity::{OperatorKey, presented_credential};
+use corro_kernel::authn::authenticate;
+use corro_kernel::identity::OperatorKey;
 use corro_kernel::{EngagementPolicy, KernelError, Operation, engagement};
 use corro_model::{AuditOutcome, EngagementStatus};
 use corro_store::{PrincipalKind, Store, UnitOfWork, Write};
@@ -17,7 +17,7 @@ slug = "retest"
 retest = true
 [window]
 start = "1970-01-01T00:00:00Z"
-end = "open"
+end = "1970-01-02T00:00:00Z"
 [scope]
 allow = [{ repository = "/work/app" }]
 [roe]
@@ -59,30 +59,11 @@ async fn a_revoked_credential_is_unauthenticated() {
         )
         .await
         .unwrap();
-    let refused = w
-        .authorizer
-        .decide_operation(
-            &w.principal().await,
-            &w.credential().await,
-            Operation::FindingsRead,
-            &w.resource(),
-        )
-        .unwrap_err();
-    assert_eq!(refused.code(), "unauthenticated");
+    let refused = authenticate(&w.store, &w.boundary, &w.operator_key, ts(4)).await;
+    assert!(matches!(refused, Err(KernelError::Refused(r)) if r.code() == "unauthenticated"));
     let stranger = OperatorKey::from_secret(&[9; 32]);
-    let unknown = presented_credential(&stranger, None);
-    assert_eq!(
-        w.authorizer
-            .decide_operation(
-                &w.principal().await,
-                &unknown,
-                Operation::FindingsRead,
-                &w.resource()
-            )
-            .unwrap_err()
-            .code(),
-        "unauthenticated"
-    );
+    let unknown = authenticate(&w.store, &w.boundary, &stranger, ts(4)).await;
+    assert!(matches!(unknown, Err(KernelError::Refused(r)) if r.code() == "unauthenticated"));
 }
 
 #[tokio::test]
@@ -139,15 +120,23 @@ async fn the_lifecycle_refuses_invalid_moves_and_incomplete_retests() {
     let w = world().await;
     w.accept_aup().await;
     let create = w.authorized(Operation::EngagementCreate).await;
+    let open =
+        EngagementPolicy::from_toml(&RETEST.replace("1970-01-02T00:00:00Z", "open")).unwrap();
+    let before = w.audit_seq().await;
+    let refused = engagement::create(&w.store, &create, &open, ts(10)).await;
+    assert!(
+        matches!(refused, Err(KernelError::Refused(r)) if r.code() == "retest-authorisation-incomplete")
+    );
+    assert_eq!(w.audit_seq().await, before + 1, "the refusal is audited");
     let retest = EngagementPolicy::from_toml(RETEST).unwrap();
     let record = engagement::create(&w.store, &create, &retest, ts(10))
         .await
         .unwrap();
     let activate = w.authorized(Operation::EngagementActivate).await;
-    let refused = engagement::change_status(&w.store, &activate, &record.id, ts(11)).await;
-    assert!(
-        matches!(refused, Err(KernelError::Refused(r)) if r.code() == "retest-authorisation-incomplete")
-    );
+    let active = engagement::change_status(&w.store, &activate, &record.id, ts(11))
+        .await
+        .unwrap();
+    assert_eq!(active.status, EngagementStatus::Active);
 
     let archive = w.authorized(Operation::EngagementArchive).await;
     let archived = engagement::change_status(&w.store, &archive, &record.id, ts(12))
@@ -204,18 +193,9 @@ async fn another_operator_needs_their_own_acceptance() {
         )
         .await
         .unwrap();
-    let bob = Principal {
-        id: id.clone(),
-        kind: PrincipalKind::Human,
-        roles: vec![corro_store::Role::Analyst],
-        member: true,
-    };
-    let enrolled = w
-        .store
-        .credential(&w.boundary, &key.fingerprint())
+    let bob = authenticate(&w.store, &w.boundary, &key, ts(10))
         .await
         .unwrap();
-    let credential = presented_credential(&key, enrolled);
     let policy = EngagementPolicy::local_quickstart("/work/app", ts(10)).unwrap();
     let create = w.authorized(Operation::EngagementCreate).await;
     let record = engagement::create(&w.store, &create, &policy, ts(10))
@@ -223,12 +203,7 @@ async fn another_operator_needs_their_own_acceptance() {
         .unwrap();
     let bob_activates = w
         .authorizer
-        .decide_operation(
-            &bob,
-            &credential,
-            Operation::EngagementActivate,
-            &w.resource(),
-        )
+        .decide_operation(&bob, Operation::EngagementActivate, &w.resource(), ts(10))
         .unwrap();
     let refused = engagement::change_status(&w.store, &bob_activates, &record.id, ts(11)).await;
     assert!(

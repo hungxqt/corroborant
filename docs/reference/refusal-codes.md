@@ -14,9 +14,9 @@ A refused command exits with code 5 (`refused`) and reports one of these codes.
 | `platform-only-requires-bootstrap` | authz | A platform-only operation needs the bootstrap credential. |
 | `permission-denied` | authz | No role of the principal holds the permission. |
 | `acceptable-use-not-accepted` | acceptable-use | The operator has not accepted the current acceptable-use text in this boundary. |
-| `retest-authorisation-incomplete` | engagement | A re-test engagement needs a bounded window and explicit tool families to activate. |
+| `retest-authorisation-incomplete` | engagement | A re-test engagement needs a bounded window and explicit tool families to be created, activated or run. |
 | `engagement-transition-invalid` | engagement | The requested status change is not allowed by the engagement lifecycle. |
-| `engagement-not-executable` | gate | The engagement is completed or archived. |
+| `engagement-not-executable` | gate | The engagement is completed or archived, or is not an engagement of the authorised boundary. |
 | `window-not-started` | gate | The authorisation window has not started. |
 | `window-ended` | gate | The authorisation window has ended. |
 | `scope-denied` | gate | A deny entry matched the target (a malformed deny entry matches every target). |

@@ -58,6 +58,14 @@ pub enum Write {
         /// Transition time (sets `archived_at` when archiving).
         at: UtcTimestamp,
     },
+    /// Asserts that an engagement still has `expected_version`; writes nothing.
+    /// The gate adds it to the commit of an allow (time-of-check guard).
+    AssertEngagementVersion {
+        /// Engagement.
+        engagement: EngagementId,
+        /// Version the caller checked.
+        expected_version: u64,
+    },
     /// Appends a link to an engagement's evidence chain if the head still matches.
     AppendEvidence {
         /// Head the caller read (`None` for an empty chain).

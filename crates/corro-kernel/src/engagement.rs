@@ -68,7 +68,8 @@ pub fn engagement_id(
 }
 
 /// Creates a draft engagement from `policy`. Creating the same slug again with
-/// the same policy returns the existing engagement and writes nothing.
+/// the same policy returns the existing engagement and writes nothing. A
+/// re-test without a bounded window is refused (INV-5), so it never exists.
 pub async fn create<S: Store>(
     store: &S,
     authorized: &Authorized,
@@ -80,6 +81,25 @@ pub async fn create<S: Store>(
     }
     let boundary = authorized.boundary();
     let id = engagement_id(boundary, &policy.slug)?;
+    // INV-5: a re-test without a bounded window cannot exist, so it can never run.
+    if let Err(reason) = policy.check_activation() {
+        let audit = AuditBuilder::new(
+            authorized.principal(),
+            Operation::EngagementCreate.name(),
+            id.as_str(),
+            AuditOutcome::Refused,
+            now,
+        )
+        .reason(reason.code())
+        .detail("slug", policy.slug.as_str())
+        .detail(
+            "authz_policy_sha256",
+            authorized.policy_sha256().to_string(),
+        )
+        .build();
+        let _best_effort = store.append_audit(boundary, audit).await;
+        return Err(Refusal::new(reason).into());
+    }
     if let Some(existing) = store.get_engagement(boundary, &id).await? {
         if existing.policy_sha256 == policy.sha256() {
             return Ok(existing);
@@ -110,6 +130,10 @@ pub async fn create<S: Store>(
     )
     .detail("slug", policy.slug.as_str())
     .detail("policy_sha256", policy.sha256().to_string())
+    .detail(
+        "authz_policy_sha256",
+        authorized.policy_sha256().to_string(),
+    )
     .build();
     store
         .commit(
@@ -164,6 +188,10 @@ pub async fn change_status<S: Store>(
         .reason(reason.code())
         .detail("from", from.as_str())
         .detail("to", to.as_str())
+        .detail(
+            "authz_policy_sha256",
+            authorized.policy_sha256().to_string(),
+        )
         .build();
         let _best_effort = store.append_audit(boundary, audit).await;
         Err(KernelError::Refused(Refusal::new(reason)))
@@ -177,12 +205,9 @@ pub async fn change_status<S: Store>(
         let acceptances = store
             .aup_acceptances(boundary, authorized.principal())
             .await?;
-        if let Err(refusal) = aup::require_current_acceptance(
-            &acceptances,
-            authorized.principal(),
-            boundary,
-            &aup::current(),
-        ) {
+        if let Err(refusal) =
+            aup::require_current_acceptance(&acceptances, authorized.principal(), &aup::current())
+        {
             return refuse(refusal.reason()).await;
         }
         let policy = EngagementPolicy::from_canonical_json(record.policy_jcs.as_bytes())?;
@@ -199,6 +224,10 @@ pub async fn change_status<S: Store>(
     )
     .detail("from", record.status.as_str())
     .detail("to", to.as_str())
+    .detail(
+        "authz_policy_sha256",
+        authorized.policy_sha256().to_string(),
+    )
     .build();
     store
         .commit(

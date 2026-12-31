@@ -73,6 +73,20 @@ impl AuthzStep {
         Self::PlatformOnlyRequiresBootstrap,
         Self::RoleHoldsPermission,
     ];
+
+    /// Stable name, as written in decision traces.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authenticated => "authenticated",
+            Self::KnownCredentialKind => "known-credential-kind",
+            Self::BootstrapOnlyForDeploymentOperator => "bootstrap-only-for-deployment-operator",
+            Self::SsoSatisfied => "sso-satisfied",
+            Self::MembershipIfRequired => "membership-if-required",
+            Self::RecoveryCredentialAllowlist => "recovery-credential-allowlist",
+            Self::PlatformOnlyRequiresBootstrap => "platform-only-requires-bootstrap",
+            Self::RoleHoldsPermission => "role-holds-permission",
+        }
+    }
 }
 
 /// Where a refusal comes from.
@@ -179,13 +193,13 @@ reasons! {
         "The operator has not accepted the current acceptable-use text in this boundary.";
     /// A re-test lacks a bounded window or tool families (INV-5).
     RetestAuthorisationIncomplete => "retest-authorisation-incomplete", RefusalStep::Engagement,
-        "A re-test engagement needs a bounded window and explicit tool families to activate.";
+        "A re-test engagement needs a bounded window and explicit tool families to be created, activated or run.";
     /// The requested lifecycle change is not in the lifecycle graph.
     EngagementTransitionInvalid => "engagement-transition-invalid", RefusalStep::Engagement,
         "The requested status change is not allowed by the engagement lifecycle.";
-    /// The engagement is completed or archived.
+    /// The engagement is completed or archived, or not in the authorised boundary.
     EngagementNotExecutable => "engagement-not-executable", RefusalStep::Gate(G::Lifecycle),
-        "The engagement is completed or archived.";
+        "The engagement is completed or archived, or is not an engagement of the authorised boundary.";
     /// The window has not started.
     WindowNotStarted => "window-not-started", RefusalStep::Gate(G::Window),
         "The authorisation window has not started.";

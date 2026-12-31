@@ -1,12 +1,13 @@
 //! The closed set of gated actions. Only this crate can define actions.
 
 mod sealed {
-    /// Prevents implementations of [`super::Action`] outside the kernel.
-    pub trait Sealed {}
+    /// Prevents implementations of [`super::Action`] outside the kernel. The name is unique
+    /// in the dependency graph, so compiler hints never point at another crate's trait.
+    pub trait KernelActionSeal {}
 }
 
 /// A gated action. Its tool family is the prefix of [`Action::NAME`] before the first `.` (INV-7).
-pub trait Action: sealed::Sealed + Send + Sync + 'static {
+pub trait Action: sealed::KernelActionSeal + Send + Sync + 'static {
     /// Stable action name, for example `sca.analyze`.
     const NAME: &'static str;
 }
@@ -15,7 +16,7 @@ pub trait Action: sealed::Sealed + Send + Sync + 'static {
 #[derive(Debug)]
 pub enum ScaAnalyze {}
 
-impl sealed::Sealed for ScaAnalyze {}
+impl sealed::KernelActionSeal for ScaAnalyze {}
 
 impl Action for ScaAnalyze {
     const NAME: &'static str = "sca.analyze";
