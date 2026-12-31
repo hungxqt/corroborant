@@ -62,6 +62,12 @@ pub enum SyncError {
     /// The downloaded file could not be written.
     #[error("cannot store the download: {0}")]
     Io(String),
+    /// The downloaded body is not a ZIP archive (for example an HTML error page with HTTP 200).
+    #[error("download of {url} is not a ZIP archive")]
+    NotArchive {
+        /// The redacted URL.
+        url: String,
+    },
     /// The import of the downloaded data failed.
     #[error(transparent)]
     Catalogue(#[from] CatalogueError),
@@ -195,6 +201,15 @@ pub async fn sync_osv<S: Store>(
         })
         .await?;
     file.flush().map_err(io)?;
+    // B1: reject non-archive responses (such as an HTML 200 page) before importing.
+    let mut magic = [0_u8; 2];
+    let mut check = std::fs::File::open(file.path()).map_err(io)?;
+    let read = std::io::Read::read(&mut check, &mut magic).map_err(io)?;
+    if read < 2 || magic != *b"PK" {
+        return Err(SyncError::NotArchive {
+            url: redact_url(&url),
+        });
+    }
     Ok(import_osv(context, Some(ecosystem), file.path()).await?)
 }
 

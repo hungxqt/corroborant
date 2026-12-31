@@ -207,3 +207,38 @@ async fn a_failed_download_writes_nothing() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_html_200_page_for_osv_is_rejected_and_never_credits_the_ecosystem() {
+    let (dir, store, boundary, actor) = store().await;
+    let base = serve(BTreeMap::from([(
+        "/osv/npm/all.zip".to_owned(),
+        b"<html><body>gateway page</body></html>".to_vec(),
+    )]));
+    let client = SyncClient::allowing_loopback_http().unwrap();
+    let context = ImportContext {
+        store: &store,
+        boundary: &boundary,
+        actor: &actor,
+        now: at_seconds(10),
+    };
+    let result = sync_osv(
+        &context,
+        &client,
+        &format!("{base}/osv"),
+        Ecosystem::Npm,
+        dir.path(),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "expected HTML body to fail, got {result:?}"
+    );
+    let covered = corro_advisory::catalogue::coverage(&store, &boundary)
+        .await
+        .unwrap();
+    assert!(
+        covered.imported_ecosystems().is_empty(),
+        "B1: HTML 200 must never credit npm"
+    );
+}

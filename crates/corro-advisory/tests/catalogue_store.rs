@@ -20,9 +20,7 @@ use corro_advisory::kev::parse_kev;
 use corro_advisory::matching::{MatchStatus, match_component};
 use corro_advisory::ranking::{Finding, rank};
 use corro_model::risk_order::{CatalogueState, Catalogues};
-use corro_model::{
-    AuditDraft, AuditOutcome, BoundaryId, Ecosystem, PrincipalId, Purl, UtcTimestamp,
-};
+use corro_model::{AuditDraft, AuditOutcome, BoundaryId, Ecosystem, PrincipalId, Purl};
 use corro_store::{
     AdvisorySourceKind, AdvisorySourceRecord, BoundaryRecord, PrincipalKind, PrincipalRecord,
     SourceState as StoredSourceState, Store, SyncStatus, UnitOfWork, Write,
@@ -192,6 +190,19 @@ async fn quarantined_and_unattached_documents_make_the_run_partial() {
     let run = &outcome.sync_run;
     assert_eq!((run.processed, run.quarantined, run.unattached), (1, 1, 1));
     assert_eq!(run.status, SyncStatus::Partial);
+
+    // M1: coverage discloses the partial status, quarantined/unattached counts, source state,
+    // and catalogue's own modified timestamp (M3), not just the import clock.
+    let covered = coverage(&f.store, &f.boundary).await.unwrap();
+    let npm = covered.osv.get(&Ecosystem::Npm).unwrap();
+    assert_eq!(
+        npm.latest_status,
+        corro_advisory::import::SyncStatus::Partial
+    );
+    assert_eq!((npm.processed, npm.quarantined, npm.unattached), (1, 1, 1));
+    assert_eq!(npm.source_state, SourceState::Live);
+    assert_eq!(npm.imported_at, at_seconds(10));
+    assert_ne!(npm.as_of, at_seconds(10).to_string());
 }
 
 #[tokio::test]
@@ -252,13 +263,24 @@ async fn coverage_counts_per_ecosystem_sources_only() {
     import_osv(&f.context(10), None, &test_path("fixtures/osv"))
         .await
         .unwrap();
-    import_osv(
-        &f.context(20),
-        None,
-        &test_path("fixtures/osv/GHSA-dddd-0004-0004.json"),
+    // Mixed source alone still credits no ecosystem (decision 0003 item 6).
+    assert!(
+        coverage(&f.store, &f.boundary)
+            .await
+            .unwrap()
+            .imported_ecosystems()
+            .is_empty()
+    );
+    // An npm-only advisory that is not already stored under the mixed source credits npm.
+    let dir = tempfile::tempdir().unwrap();
+    let npm_only = dir.path().join("GHSA-npm-only.json");
+    std::fs::write(
+        &npm_only,
+        br#"{"id":"GHSA-npm0-0000-0001","modified":"2026-08-01T00:00:00Z",
+            "affected":[{"package":{"ecosystem":"npm","name":"only-npm"},"versions":["1.0.0"]}]}"#,
     )
-    .await
     .unwrap();
+    import_osv(&f.context(20), None, &npm_only).await.unwrap();
     let covered = coverage(&f.store, &f.boundary).await.unwrap();
     assert_eq!(
         covered.imported_ecosystems(),
@@ -341,9 +363,167 @@ async fn stored_rankings_order_like_the_in_memory_catalogues() {
     };
     assert_eq!(order(&stored), order(&in_memory));
     assert_eq!(stored.items.len(), 5);
-    let as_of = UtcTimestamp::to_string(&at_seconds(20));
     assert_eq!(
         stored.items[1].explanation.as_value()["kev"]["catalogue_as_of"],
-        as_of
+        "2026.12.29"
+    );
+}
+
+fn write_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+    use std::io::Write as _;
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, body) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(body).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[tokio::test]
+async fn empty_html_and_foreign_imports_fail_and_never_credit_the_ecosystem() {
+    let f = Fixture::new().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    // Empty archive.
+    let empty_zip = dir.path().join("empty.zip");
+    write_zip(&empty_zip, &[]);
+    let empty = import_osv(&f.context(10), Some(Ecosystem::Cargo), &empty_zip)
+        .await
+        .unwrap();
+    assert_eq!(empty.sync_run.status, SyncStatus::Failed);
+    assert_eq!((empty.sync_run.processed, empty.sync_run.skipped), (0, 0));
+
+    // HTML error page served as a file.
+    let html = dir.path().join("error.zip");
+    std::fs::write(&html, b"<html><body>503</body></html>").unwrap();
+    let html_run = import_osv(&f.context(20), Some(Ecosystem::Npm), &html)
+        .await
+        .unwrap();
+    assert_eq!(html_run.sync_run.status, SyncStatus::Failed);
+    assert_eq!(
+        (html_run.sync_run.processed, html_run.sync_run.quarantined),
+        (0, 1)
+    );
+
+    // Foreign ecosystem dump (Go advisory imported into PyPI).
+    let foreign = import_osv(
+        &f.context(30),
+        Some(Ecosystem::PyPi),
+        &test_path("fixtures/osv/GO-2026-0003.json"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(foreign.sync_run.status, SyncStatus::Failed);
+    assert_eq!(
+        (foreign.sync_run.processed, foreign.sync_run.unattached),
+        (0, 1)
+    );
+
+    assert!(
+        coverage(&f.store, &f.boundary)
+            .await
+            .unwrap()
+            .imported_ecosystems()
+            .is_empty(),
+        "B1: none of these stored an advisory"
+    );
+}
+
+#[tokio::test]
+async fn older_kev_and_epss_feeds_are_skipped_and_removed_kevs_stop_counting() {
+    let f = Fixture::new().await;
+    let kev_v1 = br#"{
+        "catalogVersion": "2026.12.20",
+        "dateReleased": "2026-12-20T12:00:00Z",
+        "count": 2,
+        "vulnerabilities": [
+            {"cveID": "CVE-2026-1001", "dateAdded": "2026-04-15"},
+            {"cveID": "CVE-2026-2002", "dateAdded": "2026-05-01"}
+        ]
+    }"#;
+    let kev_v2 = br#"{
+        "catalogVersion": "2026.12.29",
+        "dateReleased": "2026-12-29T12:00:00Z",
+        "count": 1,
+        "vulnerabilities": [
+            {"cveID": "CVE-2026-1001", "dateAdded": "2026-04-15"}
+        ]
+    }"#;
+    import_kev(&f.context(10), kev_v1).await.unwrap();
+    let replaced = import_kev(&f.context(20), kev_v2).await.unwrap();
+    assert_eq!(replaced.sync_run.processed, 1);
+    assert_eq!(
+        f.store.kev(&f.boundary, "CVE-2026-2002").await.unwrap(),
+        None
+    );
+    let history = f.store.kev_entries(&f.boundary).await.unwrap();
+    let removed = history
+        .iter()
+        .find(|e| e.record.cve_id == "CVE-2026-2002")
+        .unwrap();
+    assert_eq!(removed.removed_in.as_deref(), Some("2026.12.29"));
+
+    // Importing a previously unseen older KEV feed skips every row and keeps the newer version.
+    let kev_v0 = br#"{
+        "catalogVersion": "2026.12.10",
+        "dateReleased": "2026-12-10T12:00:00Z",
+        "count": 2,
+        "vulnerabilities": [
+            {"cveID": "CVE-2026-1001", "dateAdded": "2026-04-15"},
+            {"cveID": "CVE-2026-2002", "dateAdded": "2026-05-01"}
+        ]
+    }"#;
+    let older_kev = import_kev(&f.context(30), kev_v0).await.unwrap();
+    assert!(!older_kev.already_imported);
+    assert_eq!(
+        (older_kev.sync_run.processed, older_kev.sync_run.skipped),
+        (0, 2)
+    );
+    assert_eq!(
+        f.store
+            .catalogue_versions(&f.boundary)
+            .await
+            .unwrap()
+            .kev_catalog_version
+            .as_deref(),
+        Some("2026.12.29")
+    );
+    assert_eq!(
+        f.store.kev(&f.boundary, "CVE-2026-2002").await.unwrap(),
+        None
+    );
+
+    // EPSS: newer then older.
+    let epss_new = b"#model_version:v2025.03.14,score_date:2026-12-29T00:00:00+0000\n\
+cve,epss,percentile\n\
+CVE-2026-1001,0.50000,0.99000\n";
+    let epss_old = b"#model_version:v2025.03.14,score_date:2026-12-20T00:00:00+0000\n\
+cve,epss,percentile\n\
+CVE-2026-1001,0.01000,0.10000\n\
+CVE-2026-9999,0.02000,0.20000\n";
+    import_epss(&f.context(40), epss_new).await.unwrap();
+    let older_epss = import_epss(&f.context(50), epss_old).await.unwrap();
+    assert!(!older_epss.already_imported);
+    assert_eq!(
+        (older_epss.sync_run.processed, older_epss.sync_run.skipped),
+        (0, 2)
+    );
+    let score = f
+        .store
+        .epss(&f.boundary, "CVE-2026-1001")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(score.score.pcm(), 50_000);
+    assert_eq!(score.score_date, "2026-12-29");
+    assert!(
+        f.store
+            .epss(&f.boundary, "CVE-2026-9999")
+            .await
+            .unwrap()
+            .is_none(),
+        "an older EPSS feed must not insert rows either"
     );
 }

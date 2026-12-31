@@ -15,8 +15,9 @@ use corro_advisory::catalogue::{
 use corro_advisory::document::OsvDocument;
 use corro_model::{AuditDraft, AuditOutcome, BoundaryId, Ecosystem, PrincipalId, SyncRunId};
 use corro_store::{
-    AdvisoryRevisionRecord, AdvisorySourceRecord, BoundaryRecord, CommitReceipt, PrincipalKind,
-    PrincipalRecord, Store, StoreError, StoreResult, SyncRunRecord, SyncStatus, UnitOfWork, Write,
+    AdvisoryRevisionRecord, AdvisorySourceRecord, BoundaryRecord, CatalogueVersions, CommitReceipt,
+    PrincipalKind, PrincipalRecord, RevisionHead, Store, StoreError, StoreResult, SyncRunRecord,
+    SyncStatus, UnitOfWork, Write,
 };
 use corro_store_sqlite::SqliteStore;
 use corro_testkit::at_seconds;
@@ -297,12 +298,19 @@ impl CatalogueStore for Interrupted<'_> {
         self.inner.sync_run(boundary, sync_run)
     }
 
-    fn import_revisions(
+    fn import_newest(
         &self,
         boundary: &BoundaryId,
-        advisory_id: &str,
-    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRevisionRecord>>> + Send {
-        self.inner.advisory_revisions(boundary, advisory_id)
+        source_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<RevisionHead>>> + Send {
+        self.inner.newest_revisions(boundary, source_id)
+    }
+
+    fn import_versions(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<CatalogueVersions>> + Send {
+        self.inner.catalogue_versions(boundary)
     }
 
     fn commit_import(

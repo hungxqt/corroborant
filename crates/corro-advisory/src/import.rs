@@ -76,13 +76,18 @@ pub enum Disposition {
 }
 
 /// Counts of one import run (`sync_run`).
+///
+/// For OSV imports, `processed` counts new revisions stored and `skipped` counts unchanged or
+/// older revisions. For KEV and EPSS imports, `processed` counts valid entries or scores written
+/// to the store and `skipped` counts rows skipped (duplicates folded, or every row when an older
+/// catalogue release is skipped).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncCounts {
-    /// New revisions stored.
+    /// New revisions (OSV) or valid records (KEV, EPSS) stored.
     pub processed: u64,
-    /// Documents skipped because they were unchanged or older.
+    /// Records skipped because they were unchanged, duplicate or older.
     pub skipped: u64,
-    /// Documents rejected.
+    /// Records rejected.
     pub quarantined: u64,
     /// Documents that name no package of the source's ecosystem.
     pub unattached: u64,
@@ -111,9 +116,13 @@ impl SyncStatus {
 }
 
 impl SyncCounts {
-    /// `complete` unless something was quarantined or unattached.
+    /// `failed` when nothing was processed or skipped (so an empty, foreign or fully
+    /// quarantined input can never credit an ecosystem: INV-15, INV-100), `complete` when
+    /// nothing was quarantined or unattached, and `partial` otherwise (INV-22).
     pub const fn status(&self) -> SyncStatus {
-        if self.quarantined == 0 && self.unattached == 0 {
+        if self.processed == 0 && self.skipped == 0 {
+            SyncStatus::Failed
+        } else if self.quarantined == 0 && self.unattached == 0 {
             SyncStatus::Complete
         } else {
             SyncStatus::Partial
@@ -374,7 +383,7 @@ mod tests {
         assert_eq!(plan.add(big), Disposition::Quarantined("too-large"));
         let counts = plan.counts();
         assert_eq!((counts.quarantined, counts.unattached), (2, 1));
-        assert_eq!(counts.status(), SyncStatus::Partial);
+        assert_eq!(counts.status(), SyncStatus::Failed);
 
         let mut any = OsvImport::new(SourceState::Live, None, none).unwrap();
         assert_eq!(

@@ -33,14 +33,17 @@ use corro_model::{
 };
 use corro_store::{
     AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord,
-    CommitReceipt, EpssRecord, KevRecord, SourceState as StoredSourceState, Store, StoreError,
-    StoreResult, SyncRunRecord, SyncStatus as StoredSyncStatus, UnitOfWork, Write,
+    CatalogueVersions, CommitReceipt, EpssRecord, KevRecord, RevisionHead,
+    SourceState as StoredSourceState, Store, StoreError, StoreResult, SyncRunRecord,
+    SyncStatus as StoredSyncStatus, UnitOfWork, Write,
 };
 use serde_json::json;
 
 use crate::document::OsvDocument;
 use crate::epss::{EpssCatalogue, EpssError, parse_epss};
-use crate::import::{ImportRefusal, OsvImport, SourceState, StoredRevision, SyncCounts, prepare};
+use crate::import::{
+    ImportRefusal, OsvImport, SourceState, StoredRevision, SyncCounts, SyncStatus, prepare,
+};
 use crate::input::{InputError, OsvInput, survey};
 use crate::kev::{KevCatalogue, KevError, parse_kev};
 use crate::matching::{AdvisoryMatch, match_component};
@@ -111,12 +114,17 @@ pub trait CatalogueStore: Send + Sync {
         boundary: &BoundaryId,
         sync_run: &SyncRunId,
     ) -> impl Future<Output = StoreResult<Option<SyncRunRecord>>> + Send;
-    /// See [`Store::advisory_revisions`].
-    fn import_revisions(
+    /// See [`Store::newest_revisions`].
+    fn import_newest(
         &self,
         boundary: &BoundaryId,
-        advisory_id: &str,
-    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRevisionRecord>>> + Send;
+        source_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<RevisionHead>>> + Send;
+    /// See [`Store::catalogue_versions`].
+    fn import_versions(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<CatalogueVersions>> + Send;
     /// See [`Store::commit`].
     fn commit_import(
         &self,
@@ -142,12 +150,19 @@ impl<S: Store> CatalogueStore for S {
         self.sync_run(boundary, sync_run)
     }
 
-    fn import_revisions(
+    fn import_newest(
         &self,
         boundary: &BoundaryId,
-        advisory_id: &str,
-    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRevisionRecord>>> + Send {
-        self.advisory_revisions(boundary, advisory_id)
+        source_id: &str,
+    ) -> impl Future<Output = StoreResult<Vec<RevisionHead>>> + Send {
+        self.newest_revisions(boundary, source_id)
+    }
+
+    fn import_versions(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<CatalogueVersions>> + Send {
+        self.catalogue_versions(boundary)
     }
 
     fn commit_import(
@@ -220,11 +235,19 @@ fn stored_state(state: StoredSourceState) -> SourceState {
     }
 }
 
+const fn import_status(status: StoredSyncStatus) -> SyncStatus {
+    match status {
+        StoredSyncStatus::Complete => SyncStatus::Complete,
+        StoredSyncStatus::Partial => SyncStatus::Partial,
+        StoredSyncStatus::Failed => SyncStatus::Failed,
+    }
+}
+
 const fn stored_status(counts: &SyncCounts) -> StoredSyncStatus {
     match counts.status() {
-        crate::import::SyncStatus::Complete => StoredSyncStatus::Complete,
-        crate::import::SyncStatus::Partial => StoredSyncStatus::Partial,
-        crate::import::SyncStatus::Failed => StoredSyncStatus::Failed,
+        SyncStatus::Complete => StoredSyncStatus::Complete,
+        SyncStatus::Partial => StoredSyncStatus::Partial,
+        SyncStatus::Failed => StoredSyncStatus::Failed,
     }
 }
 
@@ -247,16 +270,22 @@ fn sync_run_id(
     .map_err(CatalogueError::from)
 }
 
-/// The stored source, or a new live one to create with the import.
+/// The stored source, or a new live one to create with the import, together with all existing
+/// OSV source ids so the importer can preload revision heads without loading document JSON.
 async fn source<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     id: &str,
     kind: AdvisorySourceKind,
     ecosystem: Option<Ecosystem>,
-) -> Result<(AdvisorySourceRecord, bool), CatalogueError> {
+) -> Result<(AdvisorySourceRecord, bool, Vec<String>), CatalogueError> {
     let sources = context.store.import_sources(context.boundary).await?;
+    let osv_sources = sources
+        .iter()
+        .filter(|s| s.kind == AdvisorySourceKind::Osv)
+        .map(|s| s.id.clone())
+        .collect();
     if let Some(existing) = sources.into_iter().find(|s| s.id == id) {
-        return Ok((existing, false));
+        return Ok((existing, false, osv_sources));
     }
     Ok((
         AdvisorySourceRecord {
@@ -266,6 +295,7 @@ async fn source<S: CatalogueStore>(
             state: StoredSourceState::Live,
         },
         true,
+        osv_sources,
     ))
 }
 
@@ -384,6 +414,7 @@ fn sync_record(
 
 /// One unit of work of an import: the source when it is new, the run, then the writes; the
 /// audit entry closes it.
+#[allow(clippy::too_many_arguments)]
 async fn commit_batch<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     source: Option<&AdvisorySourceRecord>,
@@ -391,6 +422,7 @@ async fn commit_batch<S: CatalogueStore>(
     run_exists: bool,
     writes: Vec<Write>,
     batch: u64,
+    extra_details: Option<serde_json::Map<String, serde_json::Value>>,
 ) -> Result<(), CatalogueError> {
     let mut work = UnitOfWork::new();
     if let Some(source) = source {
@@ -413,6 +445,21 @@ async fn commit_batch<S: CatalogueStore>(
     } else {
         IMPORT_BATCH_ACTION
     };
+    let mut details = serde_json::Map::new();
+    details.insert("sync_run".into(), json!(sync_run.id));
+    details.insert(
+        "input_sha256".into(),
+        json!(sync_run.input_sha256.to_string()),
+    );
+    details.insert("status".into(), json!(sync_run.status.as_str()));
+    details.insert("processed".into(), json!(sync_run.processed));
+    details.insert("skipped".into(), json!(sync_run.skipped));
+    details.insert("quarantined".into(), json!(sync_run.quarantined));
+    details.insert("unattached".into(), json!(sync_run.unattached));
+    details.insert("batch".into(), json!(batch));
+    if let Some(extra) = extra_details {
+        details.extend(extra);
+    }
     let audit = AuditDraft::new(
         context.actor.clone(),
         action,
@@ -420,16 +467,7 @@ async fn commit_batch<S: CatalogueStore>(
         AuditOutcome::Recorded,
         context.now,
     )
-    .with_details(json!({
-        "sync_run": sync_run.id,
-        "input_sha256": sync_run.input_sha256.to_string(),
-        "status": sync_run.status.as_str(),
-        "processed": sync_run.processed,
-        "skipped": sync_run.skipped,
-        "quarantined": sync_run.quarantined,
-        "unattached": sync_run.unattached,
-        "batch": batch,
-    }));
+    .with_details(serde_json::Value::Object(details));
     context
         .store
         .commit_import(context.boundary, work, audit)
@@ -444,6 +482,7 @@ async fn commit_import<S: CatalogueStore>(
     create_source: bool,
     sync_run: SyncRunRecord,
     writes: Vec<Write>,
+    extra_details: Option<serde_json::Map<String, serde_json::Value>>,
 ) -> Result<ImportOutcome, CatalogueError> {
     commit_batch(
         context,
@@ -452,6 +491,7 @@ async fn commit_import<S: CatalogueStore>(
         false,
         writes,
         1,
+        extra_details,
     )
     .await?;
     Ok(ImportOutcome {
@@ -517,7 +557,8 @@ pub async fn import_osv_with<S: CatalogueStore>(
         }
     });
     let source_id = ecosystem.map_or_else(|| OSV_MIXED_SOURCE.to_owned(), osv_source_id);
-    let (source, create) = source(context, &source_id, AdvisorySourceKind::Osv, ecosystem).await?;
+    let (source, create, osv_sources) =
+        source(context, &source_id, AdvisorySourceKind::Osv, ecosystem).await?;
     require_live(&source)?;
     let input = surveyed.sha256;
     let run_id = sync_run_id(context.boundary, &source_id, input)?;
@@ -538,11 +579,34 @@ pub async fn import_osv_with<S: CatalogueStore>(
             None => (SyncCounts::default(), context.now, false),
         };
 
+    // Preload the newest stored revision across every OSV source without loading document JSON.
+    let mut preloaded: BTreeMap<String, StoredRevision> = BTreeMap::new();
+    for existing_source in osv_sources {
+        for head in context
+            .store
+            .import_newest(context.boundary, &existing_source)
+            .await?
+        {
+            let candidate = StoredRevision {
+                modified: head.modified,
+                sha256: head.doc_sha256,
+            };
+            preloaded
+                .entry(head.advisory_id)
+                .and_modify(|current| {
+                    if candidate.modified > current.modified {
+                        *current = candidate;
+                    }
+                })
+                .or_insert(candidate);
+        }
+    }
+
     // Second read: the documents, in name order, one batch at a time.
     let mut documents = OsvInput::open(path)?;
     documents
         .skip_documents(counts.processed + counts.skipped + counts.quarantined + counts.unattached);
-    let newest: RefCell<BTreeMap<String, StoredRevision>> = RefCell::new(BTreeMap::new());
+    let newest: RefCell<BTreeMap<String, StoredRevision>> = RefCell::new(preloaded);
     let mut plan = OsvImport::new(stored_state(source.state), ecosystem, |id: &str| {
         newest.borrow().get(id).copied()
     })?
@@ -584,26 +648,6 @@ pub async fn import_osv_with<S: CatalogueStore>(
         }
         peak_batch_bytes = peak_batch_bytes.max(held as u64);
 
-        // The newest stored revision of every advisory in the batch; earlier batches are
-        // committed, so the store holds them.
-        let ids: BTreeSet<String> = batch.iter().map(|doc| doc.record().id.clone()).collect();
-        let mut found = BTreeMap::new();
-        for id in ids {
-            let revisions = context
-                .store
-                .import_revisions(context.boundary, &id)
-                .await?;
-            if let Some(last) = revisions.last() {
-                found.insert(
-                    id,
-                    StoredRevision {
-                        modified: last.modified,
-                        sha256: last.doc_sha256,
-                    },
-                );
-            }
-        }
-        *newest.borrow_mut() = found;
         for parsed in batch {
             plan.add_parsed(parsed);
         }
@@ -612,6 +656,18 @@ pub async fn import_osv_with<S: CatalogueStore>(
             // Nothing to write: the next commit carries these counts.
             continue;
         }
+        let heads: Vec<(String, StoredRevision)> = revisions
+            .iter()
+            .map(|doc| {
+                (
+                    doc.record().id.clone(),
+                    StoredRevision {
+                        modified: doc.record().modified,
+                        sha256: doc.sha256(),
+                    },
+                )
+            })
+            .collect();
         let writes = revisions
             .iter()
             .map(|document| {
@@ -635,8 +691,21 @@ pub async fn import_osv_with<S: CatalogueStore>(
             run_exists,
             writes,
             batches,
+            None,
         )
         .await?;
+        {
+            let mut map = newest.borrow_mut();
+            for (id, head) in heads {
+                map.entry(id)
+                    .and_modify(|current| {
+                        if head.modified > current.modified {
+                            *current = head;
+                        }
+                    })
+                    .or_insert(head);
+            }
+        }
         run_exists = true;
         if exhausted {
             return Ok(ImportOutcome {
@@ -651,11 +720,16 @@ pub async fn import_osv_with<S: CatalogueStore>(
 }
 
 /// Imports the KEV catalogue from the bytes of its JSON feed.
+///
+/// `processed` counts the valid entries written when replacing with a newer `catalogVersion`,
+/// or `0` when an older or equal version is skipped (in which case every entry is counted in
+/// `skipped` and nothing is replaced). Replaced catalogues use [`Write::ReplaceKev`], so CVEs
+/// removed from the feed stop counting as listed while remaining readable in history.
 pub async fn import_kev<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     bytes: &[u8],
 ) -> Result<ImportOutcome, CatalogueError> {
-    let (source, create) = source(context, KEV_SOURCE, AdvisorySourceKind::Kev, None).await?;
+    let (source, create, _) = source(context, KEV_SOURCE, AdvisorySourceKind::Kev, None).await?;
     require_live(&source)?;
     let input = sha256(bytes);
     let run_id = sync_run_id(context.boundary, KEV_SOURCE, input)?;
@@ -663,21 +737,55 @@ pub async fn import_kev<S: CatalogueStore>(
         return Ok(outcome);
     }
     let catalogue: KevCatalogue = parse_kev(bytes)?;
-    let counts = SyncCounts {
-        processed: catalogue.entries.len() as u64,
-        skipped: catalogue.skipped as u64,
-        quarantined: catalogue.quarantined as u64,
-        unattached: 0,
+    let stored_version = context
+        .store
+        .import_versions(context.boundary)
+        .await?
+        .kev_catalog_version;
+    let is_stale = stored_version
+        .as_deref()
+        .is_some_and(|stored| catalogue.catalog_version.as_str() <= stored);
+    let mut extra = serde_json::Map::new();
+    extra.insert("catalog_version".into(), json!(catalogue.catalog_version));
+    let (counts, writes) = if is_stale {
+        extra.insert("skipped_reason".into(), json!("older-or-equal-version"));
+        extra.insert("stored_catalog_version".into(), json!(stored_version));
+        (
+            SyncCounts {
+                processed: 0,
+                skipped: (catalogue.entries.len() + catalogue.skipped) as u64,
+                quarantined: catalogue.quarantined as u64,
+                unattached: 0,
+            },
+            Vec::new(),
+        )
+    } else {
+        let counts = SyncCounts {
+            processed: catalogue.entries.len() as u64,
+            skipped: catalogue.skipped as u64,
+            quarantined: catalogue.quarantined as u64,
+            unattached: 0,
+        };
+        let writes = if counts.processed == 0 && counts.skipped == 0 {
+            Vec::new()
+        } else {
+            let entries = catalogue
+                .entries
+                .iter()
+                .map(|entry| KevRecord {
+                    cve_id: entry.cve_id.clone(),
+                    date_added: entry.date_added.to_string(),
+                    catalog_version: catalogue.catalog_version.clone(),
+                })
+                .collect();
+            vec![Write::ReplaceKev {
+                source_id: KEV_SOURCE.to_owned(),
+                catalog_version: catalogue.catalog_version.clone(),
+                entries,
+            }]
+        };
+        (counts, writes)
     };
-    let entries = catalogue
-        .entries
-        .iter()
-        .map(|entry| KevRecord {
-            cve_id: entry.cve_id.clone(),
-            date_added: entry.date_added.to_string(),
-            catalog_version: catalogue.catalog_version.clone(),
-        })
-        .collect();
     let mut sync_run = sync_record(
         run_id,
         KEV_SOURCE,
@@ -686,24 +794,26 @@ pub async fn import_kev<S: CatalogueStore>(
         context.now,
         Some(context.now),
     );
-    sync_run.status = if catalogue.is_complete() {
+    sync_run.status = if counts.processed == 0 && counts.skipped == 0 {
+        StoredSyncStatus::Failed
+    } else if catalogue.is_complete() {
         StoredSyncStatus::Complete
     } else {
         StoredSyncStatus::Partial
     };
-    let write = Write::PutKev {
-        source_id: KEV_SOURCE.to_owned(),
-        entries,
-    };
-    commit_import(context, &source, create, sync_run, vec![write]).await
+    commit_import(context, &source, create, sync_run, writes, Some(extra)).await
 }
 
 /// Imports EPSS scores from the bytes of a CSV or CSV.gz file.
+///
+/// `processed` counts the valid scores written, or `0` when a file whose `score_date` is older
+/// than the stored one is skipped (in which case every score is counted in `skipped` and no
+/// row is written).
 pub async fn import_epss<S: CatalogueStore>(
     context: &ImportContext<'_, S>,
     bytes: &[u8],
 ) -> Result<ImportOutcome, CatalogueError> {
-    let (source, create) = source(context, EPSS_SOURCE, AdvisorySourceKind::Epss, None).await?;
+    let (source, create, _) = source(context, EPSS_SOURCE, AdvisorySourceKind::Epss, None).await?;
     require_live(&source)?;
     let input = sha256(bytes);
     let run_id = sync_run_id(context.boundary, EPSS_SOURCE, input)?;
@@ -711,23 +821,56 @@ pub async fn import_epss<S: CatalogueStore>(
         return Ok(outcome);
     }
     let catalogue: EpssCatalogue = parse_epss(bytes)?;
-    let counts = SyncCounts {
-        processed: catalogue.scores.len() as u64,
-        skipped: catalogue.skipped as u64,
-        quarantined: catalogue.quarantined as u64,
-        unattached: 0,
+    let stored_date = context
+        .store
+        .import_versions(context.boundary)
+        .await?
+        .epss_score_date;
+    let is_stale = stored_date
+        .as_deref()
+        .is_some_and(|stored| catalogue.score_date.as_str() < stored);
+    let mut extra = serde_json::Map::new();
+    extra.insert("score_date".into(), json!(catalogue.score_date.as_str()));
+    let (counts, writes) = if is_stale {
+        extra.insert("skipped_reason".into(), json!("older-score-date"));
+        extra.insert("stored_score_date".into(), json!(stored_date));
+        (
+            SyncCounts {
+                processed: 0,
+                skipped: (catalogue.scores.len() + catalogue.skipped) as u64,
+                quarantined: catalogue.quarantined as u64,
+                unattached: 0,
+            },
+            Vec::new(),
+        )
+    } else {
+        let counts = SyncCounts {
+            processed: catalogue.scores.len() as u64,
+            skipped: catalogue.skipped as u64,
+            quarantined: catalogue.quarantined as u64,
+            unattached: 0,
+        };
+        let writes = if counts.processed == 0 && counts.skipped == 0 {
+            Vec::new()
+        } else {
+            let scores = catalogue
+                .scores
+                .iter()
+                .map(|(cve, score)| EpssRecord {
+                    cve_id: cve.clone(),
+                    score: score.score,
+                    percentile: score.percentile,
+                    score_date: catalogue.score_date.to_string(),
+                    model_version: catalogue.model_version.clone(),
+                })
+                .collect();
+            vec![Write::PutEpss {
+                source_id: EPSS_SOURCE.to_owned(),
+                scores,
+            }]
+        };
+        (counts, writes)
     };
-    let scores = catalogue
-        .scores
-        .iter()
-        .map(|(cve, score)| EpssRecord {
-            cve_id: cve.clone(),
-            score: score.score,
-            percentile: score.percentile,
-            score_date: catalogue.score_date.to_string(),
-            model_version: catalogue.model_version.clone(),
-        })
-        .collect();
     let mut sync_run = sync_record(
         run_id,
         EPSS_SOURCE,
@@ -736,65 +879,100 @@ pub async fn import_epss<S: CatalogueStore>(
         context.now,
         Some(context.now),
     );
-    sync_run.status = if catalogue.is_complete() {
+    sync_run.status = if counts.processed == 0 && counts.skipped == 0 {
+        StoredSyncStatus::Failed
+    } else if catalogue.is_complete() {
         StoredSyncStatus::Complete
     } else {
         StoredSyncStatus::Partial
     };
-    let write = Write::PutEpss {
-        source_id: EPSS_SOURCE.to_owned(),
-        scores,
-    };
-    commit_import(context, &source, create, sync_run, vec![write]).await
+    commit_import(context, &source, create, sync_run, writes, Some(extra)).await
 }
 
-/// What the stored catalogue covers.
+/// Disclosed status of one stored catalogue (OSV ecosystem, KEV or EPSS).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogueDetail {
+    /// The catalogue's own version or date: newest stored `modified` for OSV,
+    /// `catalogVersion` for KEV, `score_date` for EPSS.
+    pub as_of: String,
+    /// Completion time of the latest finished sync run.
+    pub imported_at: UtcTimestamp,
+    /// State of the advisory source (`live`, `disabled`, `archived`).
+    pub source_state: SourceState,
+    /// Final status of the latest sync run.
+    pub latest_status: SyncStatus,
+    /// Records processed by the latest sync run.
+    pub processed: u64,
+    /// Records skipped by the latest sync run.
+    pub skipped: u64,
+    /// Records quarantined by the latest sync run.
+    pub quarantined: u64,
+    /// Documents unattached to the ecosystem in the latest sync run.
+    pub unattached: u64,
+}
+
+/// What the stored catalogue covers, including partial counts and source state (M1, M3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogueCoverage {
-    /// Ecosystems with an OSV catalogue, and the end time of its latest import.
-    pub osv: BTreeMap<Ecosystem, UtcTimestamp>,
-    /// End time of the latest KEV import, when one exists.
-    pub kev: Option<UtcTimestamp>,
-    /// End time of the latest EPSS import, when one exists.
-    pub epss: Option<UtcTimestamp>,
+    /// Ecosystems with at least one stored OSV revision from a finished import.
+    pub osv: BTreeMap<Ecosystem, CatalogueDetail>,
+    /// KEV catalogue state, when a KEV catalogue version is stored.
+    pub kev: Option<CatalogueDetail>,
+    /// EPSS catalogue state, when an EPSS score date is stored.
+    pub epss: Option<CatalogueDetail>,
 }
 
 impl CatalogueCoverage {
-    /// The ecosystems with an OSV catalogue.
+    /// The ecosystems with a populated OSV catalogue.
     pub fn imported_ecosystems(&self) -> BTreeSet<Ecosystem> {
         self.osv.keys().copied().collect()
     }
 
-    /// The KEV and EPSS catalogue states the ranking policy reads; `as_of` is the end time of
-    /// the latest import.
+    /// The KEV and EPSS catalogue states the ranking policy reads; `as_of` is the catalogue's
+    /// own version or score date, matching the in-memory catalogues.
     pub fn catalogues(&self) -> Catalogues {
-        let state = |at: Option<UtcTimestamp>| {
-            at.map_or(CatalogueState::NotImported, |at| CatalogueState::Imported {
-                as_of: at.to_string(),
+        let state = |detail: Option<&CatalogueDetail>| {
+            detail.map_or(CatalogueState::NotImported, |detail| {
+                CatalogueState::Imported {
+                    as_of: detail.as_of.clone(),
+                }
             })
         };
         Catalogues {
-            kev: state(self.kev),
-            epss: state(self.epss),
+            kev: state(self.kev.as_ref()),
+            epss: state(self.epss.as_ref()),
         }
     }
 }
 
-/// Reads which catalogues were ever imported. An import counts when its latest run finished
-/// and did not fail; an unfinished (interrupted or running) import does not count, and the
-/// mixed OSV source counts for no ecosystem.
+/// Reads which catalogues are stored and discloses their version/date, import clock, latest
+/// run status/counts and source state (B1, M1, M3).
+///
+/// An unfinished (interrupted or running) import never counts. An OSV ecosystem counts only
+/// when its per-ecosystem source holds at least one stored revision (so empty, HTML or foreign
+/// imports never credit it); the mixed OSV source counts for no ecosystem (decision 0003).
 pub async fn coverage<S: Store>(
     store: &S,
     boundary: &BoundaryId,
 ) -> Result<CatalogueCoverage, CatalogueError> {
     let mut out = CatalogueCoverage::default();
+    let versions = store.catalogue_versions(boundary).await?;
     for status in store.catalogue_status(boundary).await? {
-        let Some(at) = status
-            .latest_sync
-            .filter(|run| run.status != StoredSyncStatus::Failed)
-            .and_then(|run| run.finished_at)
-        else {
+        let Some(latest) = status.latest_sync else {
             continue;
+        };
+        let Some(imported_at) = latest.finished_at else {
+            continue;
+        };
+        let make_detail = |as_of: String| CatalogueDetail {
+            as_of,
+            imported_at,
+            source_state: stored_state(status.source.state),
+            latest_status: import_status(latest.status),
+            processed: latest.processed,
+            skipped: latest.skipped,
+            quarantined: latest.quarantined,
+            unattached: latest.unattached,
         };
         match status.source.kind {
             AdvisorySourceKind::Osv => {
@@ -804,12 +982,31 @@ pub async fn coverage<S: Store>(
                     .as_deref()
                     .and_then(from_osv_ecosystem)
                 {
-                    let entry = out.osv.entry(ecosystem).or_insert(at);
-                    *entry = (*entry).max(at);
+                    let heads = store.newest_revisions(boundary, &status.source.id).await?;
+                    let Some(newest_modified) = heads.iter().map(|h| h.modified).max() else {
+                        // B1: never credit an ecosystem with zero stored revisions.
+                        continue;
+                    };
+                    let detail = make_detail(newest_modified.to_string());
+                    let replace = out
+                        .osv
+                        .get(&ecosystem)
+                        .is_none_or(|existing| detail.as_of >= existing.as_of);
+                    if replace {
+                        out.osv.insert(ecosystem, detail);
+                    }
                 }
             }
-            AdvisorySourceKind::Kev => out.kev = out.kev.max(Some(at)),
-            AdvisorySourceKind::Epss => out.epss = out.epss.max(Some(at)),
+            AdvisorySourceKind::Kev => {
+                if let Some(version) = &versions.kev_catalog_version {
+                    out.kev = Some(make_detail(version.clone()));
+                }
+            }
+            AdvisorySourceKind::Epss => {
+                if let Some(date) = &versions.epss_score_date {
+                    out.epss = Some(make_detail(date.clone()));
+                }
+            }
         }
     }
     Ok(out)
