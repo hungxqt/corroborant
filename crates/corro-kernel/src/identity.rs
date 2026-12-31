@@ -5,11 +5,14 @@
 //! deployment-operator principal (bootstrap credential = install key) and a
 //! human operator principal (local-key credential = operator key).
 //!
-//! Key files are created with mode 0600 on Unix. On Windows they inherit the
-//! per-user ACL of the profile directory they are written to.
+//! Key files are created in directories of mode 0700 with file mode 0600 on
+//! Unix, and `load` refuses key files accessible to group or others. On
+//! Windows they currently inherit the per-user ACL of the profile directory;
+//! see `docs/decisions/0004-windows-key-file-acl.md` for why Windows DACL
+//! enforcement is deferred under `unsafe_code = "forbid"` and INV-11.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use corro_model::{
@@ -20,7 +23,7 @@ use corro_store::{
     BoundaryRecord, CredentialKind, CredentialRecord, PrincipalKind, PrincipalRecord, Role,
     RoleBinding, UnitOfWork, Write,
 };
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -93,8 +96,20 @@ impl OperatorKey {
             path: path.display().to_string(),
             detail,
         };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)
+                    .map_err(|e| fail(e.to_string()))?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
+            }
         }
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -112,12 +127,32 @@ impl OperatorKey {
     }
 
     /// Reads a key file written by [`OperatorKey::save`].
+    ///
+    /// On Unix, files with any group or other permission bits (`0o077`) are
+    /// refused before reading the secret. On Windows, DACL inspection requires
+    /// Win32 APIs not exposed by `std`; see `docs/decisions/0004-windows-key-file-acl.md`.
     pub fn load(path: &Path) -> Result<Self, IdentityError> {
         let fail = |detail: &str| IdentityError::KeyFile {
             path: path.display().to_string(),
             detail: detail.to_owned(),
         };
-        let text = Zeroizing::new(fs::read_to_string(path).map_err(|e| fail(&e.to_string()))?);
+        let mut file = fs::File::open(path).map_err(|e| fail(&e.to_string()))?;
+        let metadata = file.metadata().map_err(|e| fail(&e.to_string()))?;
+        if !metadata.is_file() {
+            return Err(fail("not a regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(fail(
+                    "key file permissions are too open; expected mode 0600 or stricter",
+                ));
+            }
+        }
+        let mut text = Zeroizing::new(String::new());
+        file.read_to_string(&mut text)
+            .map_err(|e| fail(&e.to_string()))?;
         let mut lines = text.lines();
         if lines.next() != Some(KEY_FILE_HEADER) {
             return Err(fail("not a Corroborant key file"));
@@ -130,7 +165,8 @@ impl OperatorKey {
     }
 }
 
-/// Verifies a signature made by [`OperatorKey::sign`].
+/// Verifies a signature made by [`OperatorKey::sign`] using strict ed25519
+/// verification (rejects weak small-order keys and malleable signatures).
 pub fn verify(public_key: &[u8; 32], domain: HashDomain, payload: &[u8], signature: &[u8]) -> bool {
     let Ok(key) = VerifyingKey::from_bytes(public_key) else {
         return false;
@@ -139,7 +175,7 @@ pub fn verify(public_key: &[u8; 32], domain: HashDomain, payload: &[u8], signatu
         return false;
     };
     let digest = framed_sha256(domain, payload);
-    key.verify(digest.as_bytes(), &signature).is_ok()
+    key.verify_strict(digest.as_bytes(), &signature).is_ok()
 }
 
 /// The boundary of an install key.
@@ -301,6 +337,55 @@ mod tests {
         }
         fs::write(dir.path().join("bad.key"), "something else\n").unwrap();
         assert!(OperatorKey::load(&dir.path().join("bad.key")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_key_directory_is_private_and_permissive_key_files_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let key = OperatorKey::generate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let key_dir = dir.path().join("private").join("keys");
+        let path = key_dir.join("operator.key");
+        key.save(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&key_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        for mode in [0o640, 0o604, 0o644, 0o660] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let err = OperatorKey::load(&path).unwrap_err();
+            assert!(
+                err.to_string().contains("permissions"),
+                "mode {mode:o}: {err}"
+            );
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            OperatorKey::load(&path).unwrap().public_key(),
+            key.public_key()
+        );
+    }
+
+    #[test]
+    fn weak_small_order_keys_and_signatures_are_rejected_strictly() {
+        // The compressed ed25519 identity point (order 1) satisfies the
+        // non-strict verification equation with R = identity and S = 0.
+        let mut identity_key = [0_u8; 32];
+        identity_key[0] = 1;
+        let mut forged = [0_u8; 64];
+        forged[0] = 1;
+        assert!(!verify(
+            &identity_key,
+            domains::EVIDENCE_CHECKPOINT,
+            b"head",
+            &forged
+        ));
     }
 
     #[test]
