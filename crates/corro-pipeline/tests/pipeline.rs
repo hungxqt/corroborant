@@ -721,3 +721,60 @@ async fn limit_set_with_no_input_files_emits_dot_resource_limit_gap() {
             .any(|e| e.subject == "." && e.reason == coverage::reasons::RESOURCE_LIMIT)
     );
 }
+
+#[tokio::test]
+async fn next_ordinal_advances_past_refused_scan_jobs() {
+    let env = setup_env().await;
+    let target = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let eng = create_active_engagement(&env, target.path()).await;
+    let sched = scheduler(
+        &env,
+        Arc::new(FakePort::new(FakeAnalyzer::new())),
+        Arc::new(OkProbe),
+    );
+
+    let first = next_ordinal(&env.store, &env.boundary, &eng).await.unwrap();
+    assert_eq!(first, 1);
+    submit(
+        &env.store,
+        &env.boundary,
+        &env.operator_id,
+        &ScanRequest {
+            engagement: eng.clone(),
+            ordinal: first,
+            target: outside.path().to_path_buf(),
+        },
+        env.now,
+    )
+    .await
+    .unwrap();
+    let refused = sched.run_until_idle(env.now).await.unwrap();
+    match &refused[0].outcome {
+        ScanOutcome::Refused(refusal) => {
+            assert_eq!(refusal.reason(), RefusalReason::ScopeNotAllowed);
+        }
+        other => panic!("expected refused scan, got {other:?}"),
+    }
+
+    let second = next_ordinal(&env.store, &env.boundary, &eng).await.unwrap();
+    assert_eq!(second, 2);
+    submit(
+        &env.store,
+        &env.boundary,
+        &env.operator_id,
+        &ScanRequest {
+            engagement: eng.clone(),
+            ordinal: second,
+            target: target.path().to_path_buf(),
+        },
+        env.now,
+    )
+    .await
+    .unwrap();
+    let completed = sched.run_until_idle(env.now).await.unwrap();
+    match &completed[0].outcome {
+        ScanOutcome::Completed(res) => assert_eq!(res.ordinal, 2),
+        other => panic!("expected completed scan, got {other:?}"),
+    }
+}

@@ -56,11 +56,23 @@ pub fn dispatch(cli: Cli) -> Exit {
             Exit::Success
         }
         _ => {
-            let runtime = match build_runtime() {
-                Ok(rt) => rt,
-                Err(exit) => return exit,
-            };
-            runtime.block_on(dispatch_async(cli))
+            const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
+            match std::thread::Builder::new()
+                .name("corro-main".to_owned())
+                .stack_size(CLI_STACK_BYTES)
+                .spawn(move || {
+                    let runtime = match build_runtime() {
+                        Ok(rt) => rt,
+                        Err(exit) => return exit,
+                    };
+                    runtime.block_on(dispatch_async(cli))
+                }) {
+                Ok(handle) => handle.join().unwrap_or(Exit::Runtime),
+                Err(error) => {
+                    eprintln!("error: cannot start CLI worker thread: {error}");
+                    Exit::Runtime
+                }
+            }
         }
     }
 }

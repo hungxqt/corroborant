@@ -430,6 +430,7 @@ pub fn write_output(out: Option<&Path>, bytes: &[u8]) -> Result<(), Exit> {
 /// Builds a multi-threaded Tokio runtime for async commands (`vuln import`, `vuln sync`, `scan`, etc.).
 pub fn build_runtime() -> Result<tokio::runtime::Runtime, Exit> {
     tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
         .map_err(|error| {

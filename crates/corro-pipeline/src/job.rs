@@ -113,14 +113,38 @@ pub enum PipelineError {
     InvalidPath,
 }
 
-/// Returns the next unused ordinal (`max + 1`, or `1` when none exist) for an engagement.
+fn scan_job_id(
+    boundary: &BoundaryId,
+    engagement: &EngagementId,
+    ordinal: u64,
+) -> Result<JobId, IdError> {
+    JobId::derive(&json!({
+        "boundary": boundary,
+        "kind": JobKind::Scan.as_str(),
+        "idempotency_key": {
+            "engagement": engagement,
+            "ordinal": ordinal,
+        },
+    }))
+}
+
+/// Returns the next unused ordinal (`max + 1`, or `1` when none exist) for an engagement,
+/// advancing past ordinals already occupied by refused or failed scan jobs.
 pub async fn next_ordinal<S: Store>(
     store: &S,
     boundary: &BoundaryId,
     engagement: &EngagementId,
 ) -> Result<u64, PipelineError> {
     let runs = store.scan_runs(boundary, engagement).await?;
-    Ok(runs.iter().map(|r| r.ordinal).max().unwrap_or(0) + 1)
+    let mut ordinal = runs.iter().map(|r| r.ordinal).max().unwrap_or(0) + 1;
+    while store
+        .job(boundary, &scan_job_id(boundary, engagement, ordinal)?)
+        .await?
+        .is_some()
+    {
+        ordinal += 1;
+    }
+    Ok(ordinal)
 }
 
 /// Enqueues a `scan` job with deterministic idempotency key `{engagement, ordinal}`.
@@ -155,11 +179,7 @@ pub async fn submit<S: Store>(
     let payload_bytes = corro_model::to_canonical_bytes(&payload)
         .map_err(|e| PipelineError::Canon(e.to_string()))?;
     // Plan §3.2: job id derives from {boundary, kind, idempotency_key}.
-    let id = JobId::derive(&json!({
-        "boundary": boundary,
-        "kind": JobKind::Scan.as_str(),
-        "idempotency_key": key_value,
-    }))?;
+    let id = scan_job_id(boundary, &request.engagement, request.ordinal)?;
     let spec = JobSpec {
         id: id.clone(),
         kind: JobKind::Scan,
