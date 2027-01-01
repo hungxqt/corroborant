@@ -9,10 +9,36 @@ Nền tảng đánh giá an ninh có quản trị, local-first. Mục tiêu: m�
 không chỉ được phát hiện; mỗi tuyên bố dựa trên bằng chứng đã niêm phong, tái lập được, nằm trong
 phạm vi và khung thời gian đã cấp phép.
 
-> **Trạng thái:** Bản xem trước Phase P0 (`v0.1.0-alpha.1` pre-release) — governance kernel và
+> **Trạng thái:** Bản xem trước Phase P0 ([`v0.1.0-alpha.1`](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1) pre-release) — governance kernel và
 > phân tích thành phần phần mềm (SCA) cục bộ. Chưa sẵn sàng cho môi trường production.
+> **[Tải bản dựng sẵn (binary)](#tải-bản-dựng-sẵn-pre-built-binaries)**
 
 [English](README.md)
+
+## Tải bản dựng sẵn (Pre-built Binaries)
+
+Tải bản xem trước mới nhất (`v0.1.0-alpha.1`) tại [trang GitHub Release](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1) hoặc bấm trực tiếp theo hệ điều hành:
+
+| Hệ điều hành | Target | Tải trực tiếp |
+| --- | --- | --- |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | [corroborant-0.1.0-alpha.1-x86_64-pc-windows-msvc.zip](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-x86_64-pc-windows-msvc.zip) |
+| macOS Apple Silicon | `aarch64-apple-darwin` | [corroborant-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz) |
+| macOS Intel | `x86_64-apple-darwin` | [corroborant-0.1.0-alpha.1-x86_64-apple-darwin.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-x86_64-apple-darwin.tar.gz) |
+| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | [corroborant-0.1.0-alpha.1-x86_64-unknown-linux-musl.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-x86_64-unknown-linux-musl.tar.gz) |
+| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | [corroborant-0.1.0-alpha.1-aarch64-unknown-linux-musl.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-aarch64-unknown-linux-musl.tar.gz) |
+
+Mỗi gói nén gồm `bin/corro` (hoặc `bin/corro.exe`), plugin WASM đã ký (`lib/corroborant/plugins/corro-engine-sca/`), `trusted-keys.json` tương ứng và SBOM (`sbom/`). Tệp kiểm tra toàn vẹn: [SHA256SUMS](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/SHA256SUMS), chữ ký không khóa Sigstore/cosign (`*.sigstore.json`) và SLSA v1 build provenance (tại [trang phát hành v0.1.0-alpha.1](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1)).
+
+Xác minh trước khi sử dụng:
+
+```sh
+sha256sum -c SHA256SUMS
+cosign verify-blob \
+  --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/hungxqt/corroborant/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.1" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  <archive>
+```
 
 ## Tính năng chính (Phase P0)
 
@@ -109,30 +135,6 @@ Chạy `corro exit-codes` để xem bảng dạng TSV (xem
 | `corro-config` | Schema `corro.toml` đóng, profile, retention policy có chữ ký và bộ chạy purge |
 | `corro-model` | Mã hóa JCS chuẩn hóa, framed SHA-256, timestamp, duration, PURL, từ vựng rủi ro và che giấu bí mật |
 | `xtask` | Kiểm tra layering, lint mã nguồn, xác thực schema, build plugin và đóng gói tái lập |
-
-## Tải bản dựng sẵn (Pre-built Binaries)
-
-Tải gói nén theo hệ điều hành tại [GitHub Releases](https://github.com/hungxqt/corroborant/releases):
-
-| Hệ điều hành | Target | Tệp phát hành |
-| --- | --- | --- |
-| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | `corroborant-<ver>-x86_64-unknown-linux-musl.tar.gz` |
-| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | `corroborant-<ver>-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `corroborant-<ver>-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `x86_64-apple-darwin` | `corroborant-<ver>-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `x86_64-pc-windows-msvc` | `corroborant-<ver>-x86_64-pc-windows-msvc.zip` |
-
-Mỗi bản phát hành đi kèm `SHA256SUMS`, chữ ký không khóa Sigstore/cosign (`*.sigstore.json`),
-SBOM (CycloneDX/SPDX) và SLSA v1 build provenance. Xác minh trước khi sử dụng:
-
-```sh
-sha256sum -c SHA256SUMS
-cosign verify-blob \
-  --bundle <archive>.sigstore.json \
-  --certificate-identity "https://github.com/hungxqt/corroborant/.github/workflows/release.yml@refs/tags/<tag>" \
-  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  <archive>
-```
 
 ## Build từ mã nguồn
 
