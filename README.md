@@ -8,36 +8,10 @@
 Governed, local-first security assessment. Every result is meant to be proven, not only detected:
 each claim rests on sealed, reproducible evidence inside an authorised scope and time window.
 
-> **Status:** Phase P0 preview ([`v0.1.0-alpha.1`](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1) pre-release) — governance kernel and local
+> **Status:** Phase P0 preview (`v0.1.0-alpha.1` pre-release) — governance kernel and local
 > software-composition analysis (SCA). Not ready for production use yet.
-> **[Download pre-built binaries](#download-pre-built-binaries)**
 
 [Tiếng Việt](README.vi.md)
-
-## Download (Pre-built Binaries)
-
-Download the latest preview (`v0.1.0-alpha.1`) from the [GitHub Release page](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1) or directly below:
-
-| Platform | Target | Direct Download |
-| --- | --- | --- |
-| Windows x86_64 | `x86_64-pc-windows-msvc` | [corroborant-0.1.0-alpha.1-x86_64-pc-windows-msvc.zip](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-x86_64-pc-windows-msvc.zip) |
-| macOS Apple Silicon | `aarch64-apple-darwin` | [corroborant-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-aarch64-apple-darwin.tar.gz) |
-| macOS Intel | `x86_64-apple-darwin` | [corroborant-0.1.0-alpha.1-x86_64-apple-darwin.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-x86_64-apple-darwin.tar.gz) |
-| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | [corroborant-0.1.0-alpha.1-x86_64-unknown-linux-musl.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-x86_64-unknown-linux-musl.tar.gz) |
-| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | [corroborant-0.1.0-alpha.1-aarch64-unknown-linux-musl.tar.gz](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/corroborant-0.1.0-alpha.1-aarch64-unknown-linux-musl.tar.gz) |
-
-Each archive includes `bin/corro` (or `bin/corro.exe`), the signed WASM analyzer plugin (`lib/corroborant/plugins/corro-engine-sca/`), matching `trusted-keys.json`, and SBOMs (`sbom/`). Release integrity files: [SHA256SUMS](https://github.com/hungxqt/corroborant/releases/download/v0.1.0-alpha.1/SHA256SUMS), Sigstore/cosign keyless signature bundles (`*.sigstore.json`), and SLSA v1 build provenance (all on the [v0.1.0-alpha.1 release page](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1)).
-
-Verify checksums and signatures before use:
-
-```sh
-sha256sum -c SHA256SUMS
-cosign verify-blob \
-  --bundle <archive>.sigstore.json \
-  --certificate-identity "https://github.com/hungxqt/corroborant/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.1" \
-  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  <archive>
-```
 
 ## Key Capabilities (Phase P0)
 
@@ -134,6 +108,30 @@ Run `corro exit-codes` for the tab-separated contract table (see
 | `corro-config` | Closed `corro.toml` schema, profiles, signed retention policies and purge runner |
 | `corro-model` | Canonical JCS encoding, framed SHA-256, timestamps, durations, PURLs, risk vocabulary and redaction |
 | `xtask` | Layering, source lint, schema validation, plugin builds and reproducible distribution tasks |
+
+## Pre-built Binaries
+
+Download archives for your platform from [GitHub Releases](https://github.com/hungxqt/corroborant/releases):
+
+| Platform | Target | Archive |
+| --- | --- | --- |
+| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | `corroborant-<ver>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | `corroborant-<ver>-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `corroborant-<ver>-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `x86_64-apple-darwin` | `corroborant-<ver>-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `corroborant-<ver>-x86_64-pc-windows-msvc.zip` |
+
+Each release also includes `SHA256SUMS`, Sigstore/cosign keyless signature bundles (`*.sigstore.json`),
+CycloneDX/SPDX SBOMs, and SLSA v1 build provenance. Verify checksums and signatures before use:
+
+```sh
+sha256sum -c SHA256SUMS
+cosign verify-blob \
+  --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/hungxqt/corroborant/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  <archive>
+```
 
 ## Build from Source
 
