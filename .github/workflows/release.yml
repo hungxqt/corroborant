@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -15,6 +19,68 @@ env:
   TOOLCHAIN: "1.101.0"
 
 jobs:
+  build-plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain and wasm32-wasip2 target
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
+          rustup default "$TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-plugin
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.264.0
+      - name: Build reproducible plugin component and verify signatures (decision 0002)
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          cargo xtask build-plugins
+          mkdir -p plugin-bundle/plugins/corro-engine-sca
+          cp target/plugins/corro-engine-sca/component.wasm \
+             target/plugins/corro-engine-sca/manifest.json \
+             plugin-bundle/plugins/corro-engine-sca/
+          if [ ! -f release/trusted-keys.json ]; then
+            echo "::error::missing release/trusted-keys.json"
+            exit 1
+          fi
+          lists_len="$(jq '.lists | length' release/trusted-keys.json)"
+          if [ "${lists_len}" -ge 1 ] && [ -f release/plugins/corro-engine-sca/manifest.sig ]; then
+            if [ -f release/retention/default.policy ]; then
+              cargo xtask retention-digest release/retention/default.policy
+              if [ ! -f release/retention/default.policy.sig ]; then
+                echo "::error::missing offline-signed release/retention/default.policy.sig (decision 0002)"
+                exit 1
+              fi
+            fi
+            cp release/plugins/corro-engine-sca/manifest.sig plugin-bundle/plugins/corro-engine-sca/manifest.sig
+            cp release/trusted-keys.json plugin-bundle/trusted-keys.json
+            echo "offline signatures present; full verification executes in corro-plugin-host"
+          elif [[ "${TAG}" == *-* ]]; then
+            echo "::warning::pre-release ${TAG}: release/trusted-keys.json has no enrolled maintainer key; bundling ephemeral preview signing key for evaluation only"
+            cargo xtask build-plugins --dev-key
+            cp target/plugins/corro-engine-sca/component.wasm \
+               target/plugins/corro-engine-sca/manifest.json \
+               target/plugins/corro-engine-sca/manifest.sig \
+               plugin-bundle/plugins/corro-engine-sca/
+            cp target/dev-keys/trusted-keys.json plugin-bundle/trusted-keys.json
+          else
+            echo "::error::release/trusted-keys.json has no enrolled maintainer key or missing release/plugins/corro-engine-sca/manifest.sig (see release/README.md)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-plugin-bundle
+          path: |
+            plugin-bundle/plugins/corro-engine-sca
+            plugin-bundle/trusted-keys.json
+
   build-musl:
     strategy:
       fail-fast: true
@@ -25,17 +91,23 @@ jobs:
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install musl build prerequisites
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Install Rust toolchain, targets and release tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Install Rust toolchain and target
         run: |
-          rustup toolchain install "$TOOLCHAIN" --profile minimal --target "${{ matrix.target }}" --target wasm32-wasip2
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
           rustup default "$TOOLCHAIN"
-          cargo install --locked wasm-tools --version 1.264.0
-          cargo install --locked cargo-auditable --version 0.7.8
-      - name: Build reproducible auditable binary and plugin component
+      # Cache crate downloads only; keep target/ clean for bit-for-bit repro-check parity.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-auditable@0.7.8
+      - name: Build reproducible auditable binary
         run: |
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
@@ -47,12 +119,7 @@ jobs:
           mkdir -p "dist/${{ matrix.target }}/bin"
           cargo xtask dist --target "${{ matrix.target }}" --out "dist/${{ matrix.target }}/bin"
           sha256sum "dist/${{ matrix.target }}/bin/corro" | awk '{print $1}' > "dist/${{ matrix.target }}/binary.sha256"
-          cargo xtask build-plugins
-          mkdir -p "dist/${{ matrix.target }}/plugins/corro-engine-sca"
-          cp target/plugins/corro-engine-sca/component.wasm \
-             target/plugins/corro-engine-sca/manifest.json \
-             "dist/${{ matrix.target }}/plugins/corro-engine-sca/"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: build-${{ matrix.target }}
           path: dist/${{ matrix.target }}
@@ -68,16 +135,23 @@ jobs:
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install musl build prerequisites
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Install Rust toolchain, target and cargo-auditable
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Install Rust toolchain and target
         run: |
           rustup toolchain install "$TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
           rustup default "$TOOLCHAIN"
-          cargo install --locked cargo-auditable --version 0.7.8
-      - uses: actions/download-artifact@v4
+      # Cache crate downloads only; rebuild from an empty target/ directory.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-auditable@0.7.8
+      - uses: actions/download-artifact@v8
         with:
           name: build-${{ matrix.target }}
           path: first
@@ -116,16 +190,21 @@ jobs:
             runner: windows-2025
             ext: ".exe"
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
-      - name: Install toolchain and release tools
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain and target
         shell: bash
         run: |
-          rustup toolchain install "$TOOLCHAIN" --profile minimal --target "${{ matrix.target }}" --target wasm32-wasip2
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
           rustup default "$TOOLCHAIN"
-          cargo install --locked wasm-tools --version 1.264.0
-          cargo install --locked cargo-auditable --version 0.7.8
-      - name: Build auditable binary and plugin component
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-auditable@0.7.8
+      - name: Build auditable binary
         shell: bash
         run: |
           set -euo pipefail
@@ -134,50 +213,55 @@ jobs:
           mkdir -p "dist/${{ matrix.target }}/bin"
           cargo xtask dist --target "${{ matrix.target }}" --out "dist/${{ matrix.target }}/bin"
           sha256sum "dist/${{ matrix.target }}/bin/corro${{ matrix.ext }}" | awk '{print $1}' > "dist/${{ matrix.target }}/binary.sha256"
-          cargo xtask build-plugins
-          mkdir -p "dist/${{ matrix.target }}/plugins/corro-engine-sca"
-          cp target/plugins/corro-engine-sca/component.wasm \
-             target/plugins/corro-engine-sca/manifest.json \
-             "dist/${{ matrix.target }}/plugins/corro-engine-sca/"
       - name: Report host reproducibility status
         shell: bash
         run: |
           echo "${{ matrix.target }} sha256=$(cat "dist/${{ matrix.target }}/binary.sha256")"
           # Plan §6.3: Linux musl is mandatory bit-for-bit; Windows /Brepro is tracked; macOS is best-effort.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: build-${{ matrix.target }}
           path: dist/${{ matrix.target }}
 
   sbom:
+    needs: [build-musl, build-plugin]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - name: Install toolchain and SBOM tool
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
         run: |
-          rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
           rustup default "$TOOLCHAIN"
-          cargo install --locked cargo-cyclonedx --version 0.5.10
-          cargo install --locked wasm-tools --version 1.264.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-x86_64-unknown-linux-musl
+          path: corro-bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-plugin-bundle
+          path: plugin-bundle
       - name: Generate CycloneDX SBOM via cargo-cyclonedx
         run: |
           set -euo pipefail
           mkdir -p sbom
           cargo cyclonedx --manifest-path crates/corro/Cargo.toml --format json --override-filename corroborant-cargo
           mv crates/corro/corroborant-cargo*.json sbom/corroborant-cargo.cdx.json
-      - name: Generate cross-check CycloneDX and SPDX SBOMs via corro
+      - name: Generate cross-check CycloneDX and SPDX SBOMs via release binary
         run: |
           set -euo pipefail
-          cargo xtask build-plugins --dev-key
-          cargo build --locked --release -p corro
+          chmod +x corro-bin/bin/corro
           data_dir="$(mktemp -d)"
           trap 'rm -rf "${data_dir}"' EXIT
           config_path="${data_dir}/corro.toml"
           cat > "${config_path}" <<EOF
           data_dir = "${data_dir}/data"
           [plugins]
-          dir = "${PWD}/target/plugins"
-          trusted_keys = "${PWD}/target/dev-keys/trusted-keys.json"
+          dir = "${PWD}/plugin-bundle/plugins"
+          trusted_keys = "${PWD}/plugin-bundle/trusted-keys.json"
           EOF
           cat > "${data_dir}/policy.toml" <<EOF
           schema = "corro.engagement/v1"
@@ -194,80 +278,26 @@ jobs:
           [scan]
           exclude = [".git", "node_modules", "target", "crates/corro-engine-sca/tests/fixtures", "crates/corro-testkit/fixtures"]
           EOF
-          # Cross-check SBOM from Corroborant's own lockfile scanner (plan §6.3 step 4).
-          target/release/corro --config "${config_path}" init --non-interactive --accept-aup 1
-          id="$(target/release/corro --config "${config_path}" engagement new --policy "${data_dir}/policy.toml")"
-          target/release/corro --config "${config_path}" engagement activate "${id}"
-          target/release/corro --config "${config_path}" engagement use "${id}"
-          target/release/corro --config "${config_path}" scan .
-          target/release/corro --config "${config_path}" sbom export --format cyclonedx --out sbom/corroborant-corro.cdx.json
-          target/release/corro --config "${config_path}" sbom export --format spdx --out sbom/corroborant-corro.spdx.json
-      - uses: actions/upload-artifact@v4
+          # Cross-check SBOM using the built release binary and verified plugin bundle.
+          ./corro-bin/bin/corro --config "${config_path}" init --non-interactive --accept-aup 1
+          id="$(./corro-bin/bin/corro --config "${config_path}" engagement new --policy "${data_dir}/policy.toml")"
+          ./corro-bin/bin/corro --config "${config_path}" engagement activate "${id}"
+          ./corro-bin/bin/corro --config "${config_path}" engagement use "${id}"
+          ./corro-bin/bin/corro --config "${config_path}" scan .
+          ./corro-bin/bin/corro --config "${config_path}" sbom export --format cyclonedx --out sbom/corroborant-corro.cdx.json
+          ./corro-bin/bin/corro --config "${config_path}" sbom export --format spdx --out sbom/corroborant-corro.spdx.json
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom
 
-  verify-offline-signatures:
-    needs: [build-musl]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: |
-          rustup toolchain install "$TOOLCHAIN" --profile minimal
-          rustup default "$TOOLCHAIN"
-      - uses: actions/download-artifact@v4
-        with:
-          name: build-x86_64-unknown-linux-musl
-          path: plugin-check
-      - name: Check trusted key list and offline ed25519 signatures (decision 0002)
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [ ! -f release/trusted-keys.json ]; then
-            echo "::error::missing release/trusted-keys.json"
-            exit 1
-          fi
-          lists_len="$(jq '.lists | length' release/trusted-keys.json)"
-          if [ "${lists_len}" -ge 1 ] && [ -f release/plugins/corro-engine-sca/manifest.sig ]; then
-            if [ -f release/retention/default.policy ]; then
-              cargo xtask retention-digest release/retention/default.policy
-              if [ ! -f release/retention/default.policy.sig ]; then
-                echo "::error::missing offline-signed release/retention/default.policy.sig (decision 0002)"
-                exit 1
-              fi
-            fi
-            cp release/plugins/corro-engine-sca/manifest.sig plugin-check/plugins/corro-engine-sca/manifest.sig
-            cp release/trusted-keys.json plugin-check/trusted-keys.json
-            echo "offline signatures present; full verification executes in corro-plugin-host"
-          elif [[ "${TAG}" == *-* ]]; then
-            echo "::warning::pre-release ${TAG}: release/trusted-keys.json has no enrolled maintainer key; bundling ephemeral preview signing key for evaluation only"
-            rustup target add wasm32-wasip2
-            cargo install --locked wasm-tools --version 1.264.0
-            cargo xtask build-plugins --dev-key
-            mkdir -p plugin-check/plugins/corro-engine-sca
-            cp target/plugins/corro-engine-sca/component.wasm \
-               target/plugins/corro-engine-sca/manifest.json \
-               target/plugins/corro-engine-sca/manifest.sig \
-               plugin-check/plugins/corro-engine-sca/
-            cp target/dev-keys/trusted-keys.json plugin-check/trusted-keys.json
-          else
-            echo "::error::release/trusted-keys.json has no enrolled maintainer key or missing release/plugins/corro-engine-sca/manifest.sig (see release/README.md)"
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-plugin-bundle
-          path: |
-            plugin-check/plugins/corro-engine-sca
-            plugin-check/trusted-keys.json
-
   package:
-    needs: [build-musl, repro-check, build-host, sbom, verify-offline-signatures]
+    needs: [build-musl, repro-check, build-host, build-plugin, sbom]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Assemble archives and SHA256SUMS
@@ -301,7 +331,7 @@ jobs:
           done
           (cd release-out && sha256sum corroborant-* > SHA256SUMS)
           cp artifacts/sbom/* release-out/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-dist
           path: release-out
@@ -309,17 +339,18 @@ jobs:
   provenance:
     needs: [package]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-dist
           path: release-dist
       - name: Attest SLSA v1 build provenance
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             release-dist/corroborant-*.tar.gz
@@ -329,6 +360,7 @@ jobs:
   sign-and-publish:
     needs: [repro-check, package, provenance]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     # Decision 0002: keyless cosign signing runs in an approval-gated environment.
     environment: release-signing
     permissions:
@@ -336,11 +368,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-dist
           path: release-dist
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@v4
       - name: Keyless cosign sign and verify every archive and SHA256SUMS
         env:
           IDENTITY: "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}"

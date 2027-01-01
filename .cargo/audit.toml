@@ -1,0 +1,6 @@
+[advisories]
+# RUSTSEC-2026-0543 (chrono 0.4.46 unmaintained): optional dependency of serde_with 3.25.0
+# (pulled by cedar-policy 4.16.0). The `chrono_0_4` feature is NOT enabled and chrono is
+# never compiled into any workspace binary (verified via `cargo tree --target all -i chrono`).
+# `cargo deny` enforces `unmaintained = "workspace"`. Revisit on next cedar-policy upgrade.
+ignore = ["RUSTSEC-2026-0543"]

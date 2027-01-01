@@ -22,16 +22,32 @@ env:
 jobs:
   fmt:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt
       - run: cargo fmt --all --check
 
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
+      - run: cargo xtask layering
+      - run: cargo xtask lint-sources
+      - run: cargo xtask schemas
+
   clippy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
@@ -40,74 +56,51 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install ${{ env.TOOLCHAIN }} --profile minimal
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
-
-  layering:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - run: cargo xtask layering
-
-  lint-sources:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - run: cargo xtask lint-sources
-
-  schemas:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - run: cargo xtask schemas
 
   msrv:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: ${{ env.MSRV }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$MSRV" --profile minimal
-      - run: cargo +"$MSRV" check --workspace --all-targets --locked
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
 
-  deny:
+  supply-chain:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - run: cargo install --locked cargo-deny --version 0.22.3
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3, cargo-audit@0.23.0
       - run: cargo deny --locked check
-
-  audit:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - run: cargo install --locked cargo-audit --version 0.23.0
       - run: cargo audit --deny warnings
 
-  plugins:
+  plugins-and-dogfood:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
-      - run: cargo install --locked wasm-tools --version 1.264.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.264.0
       - run: cargo xtask build-plugins --dev-key
       # The dev bundle verifies, and the real analyzer runs in the sandbox twice with equal bytes.
       - run: cargo test -p corro-plugin-host --locked -- --ignored
       # Real-WASM leak test against credential-bearing lockfiles and secret environment variables.
       - run: cargo test -p corro --locked --test leak -- --ignored
-
-  dogfood:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
-      - run: cargo install --locked wasm-tools --version 1.264.0
-      - run: cargo xtask build-plugins --dev-key
       - run: cargo build --locked -p corro
       - name: Run corro gate ci on this repository
         run: |
@@ -151,8 +144,9 @@ jobs:
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Every commit carries a DCO sign-off

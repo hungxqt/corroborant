@@ -42,9 +42,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - run: cargo install --locked cargo-fuzz --version 0.13.2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          shared-key: fuzz
+      - run: command -v cargo-fuzz >/dev/null 2>&1 || cargo install --locked cargo-fuzz --version 0.13.2
       - name: Run fuzz target for >= 1 hour
         working-directory: fuzz
         run: |
@@ -57,7 +61,7 @@ jobs:
             -artifact_prefix=artifacts/
       - name: Upload crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts
