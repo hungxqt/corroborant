@@ -270,7 +270,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "corro-engine-sca"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-plugin-sdk",
  "serde_json",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "corro-kernel"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "cedar-policy",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "corro-model"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -320,11 +320,11 @@ dependencies = [
 
 [[package]]
 name = "corro-plugin-sdk"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "corro-store"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-model",
  "thiserror",

@@ -530,7 +530,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "corro"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "clap",
  "corro-advisory",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "corro-advisory"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-model",
  "corro-store",
@@ -576,11 +576,11 @@ dependencies = [
 
 [[package]]
 name = "corro-agent"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "corro-config"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-kernel",
  "corro-model",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "corro-engine-sca"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-plugin-sdk",
  "serde_json",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "corro-export"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-model",
  "corro-testkit",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "corro-kernel"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "cedar-policy",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "corro-model"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "proptest",
  "serde",
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "corro-pipeline"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-advisory",
  "corro-export",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "corro-plugin-host"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-kernel",
  "corro-model",
@@ -695,15 +695,15 @@ dependencies = [
 
 [[package]]
 name = "corro-plugin-sdk"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "corro-server"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "corro-store"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-model",
  "thiserror",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "corro-store-conformance"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-model",
  "corro-store",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "corro-store-sqlite"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "corro-model",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "corro-testkit"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "corro-model",
  "corro-plugin-sdk",
