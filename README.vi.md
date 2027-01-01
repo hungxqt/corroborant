@@ -1,7 +1,7 @@
 # Corroborant
 
 [![CI](https://github.com/hungxqt/corroborant/actions/workflows/ci.yml/badge.svg)](https://github.com/hungxqt/corroborant/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hungxqt/corroborant?include_prereleases&label=release)](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1)
+[![Release](https://img.shields.io/github/v/release/hungxqt/corroborant?label=release)](https://github.com/hungxqt/corroborant/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%7C%20MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.98%2B-orange.svg)](rust-toolchain.toml)
 
@@ -9,12 +9,9 @@ Nền tảng đánh giá an ninh có quản trị, local-first. Mục tiêu: m�
 không chỉ được phát hiện; mỗi tuyên bố dựa trên bằng chứng đã niêm phong, tái lập được, nằm trong
 phạm vi và khung thời gian đã cấp phép.
 
-> **Trạng thái:** Bản xem trước Phase P0 (`v0.1.0-alpha.1` pre-release) — governance kernel và
-> phân tích thành phần phần mềm (SCA) cục bộ. Chưa sẵn sàng cho môi trường production.
-
 [English](README.md)
 
-## Tính năng chính (Phase P0)
+## Tính năng chính
 
 - **Execution Gate không thể giả mạo**: Mọi lượt scan đi qua một cổng thực thi có thứ tự (vòng đời
   engagement, khung thời gian kèm skew tolerance, kiểm tra scope trên 8 loại mục tiêu, rules of
@@ -35,7 +32,7 @@ phạm vi và khung thời gian đã cấp phép.
   `--quiet`) và thoát với mã `6`.
 - **Quản trị vòng đời lưu giữ (Retention)**: Mức sàn theo từng class, ghi đè bằng policy đã ký bởi
   Administrator (`corro.retention-policy.v1`) và bảo vệ legal hold kiểu fail-closed (dữ liệu
-  `custody` không bao giờ bị xóa ở P0).
+  `custody` không bao giờ bị xóa).
 
 ## Bắt đầu nhanh
 

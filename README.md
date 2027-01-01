@@ -1,19 +1,16 @@
 # Corroborant
 
 [![CI](https://github.com/hungxqt/corroborant/actions/workflows/ci.yml/badge.svg)](https://github.com/hungxqt/corroborant/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hungxqt/corroborant?include_prereleases&label=release)](https://github.com/hungxqt/corroborant/releases/tag/v0.1.0-alpha.1)
+[![Release](https://img.shields.io/github/v/release/hungxqt/corroborant?label=release)](https://github.com/hungxqt/corroborant/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%7C%20MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.98%2B-orange.svg)](rust-toolchain.toml)
 
 Governed, local-first security assessment. Every result is meant to be proven, not only detected:
 each claim rests on sealed, reproducible evidence inside an authorised scope and time window.
 
-> **Status:** Phase P0 preview (`v0.1.0-alpha.1` pre-release) — governance kernel and local
-> software-composition analysis (SCA). Not ready for production use yet.
-
 [Tiếng Việt](README.vi.md)
 
-## Key Capabilities (Phase P0)
+## Key Capabilities
 
 - **Unforgeable Execution Gate**: Every scan passes one ordered gate (engagement lifecycle,
   authorisation window with skew tolerance, scope matching across 8 target kinds, rules of
@@ -34,7 +31,7 @@ each claim rests on sealed, reproducible evidence inside an authorised scope and
   warning and exits with code `6`.
 - **Retention Governance**: Class-level retention floors, Administrator-signed overrides
   (`corro.retention-policy.v1`), and fail-closed legal-hold protection (custody content is never
-  purged in P0).
+  purged).
 
 ## Quickstart
 
