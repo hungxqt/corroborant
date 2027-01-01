@@ -100,11 +100,13 @@ fn the_reference_file_lists_exactly_the_accepted_keys() {
 #[test]
 fn the_reference_file_is_a_valid_configuration_of_the_defaults() {
     #[cfg(windows)]
-    let reference = REFERENCE
+    let owned = REFERENCE
         .replace("\"/var/", "\"C:/var/")
         .replace("\"/opt/", "\"C:/opt/");
+    #[cfg(windows)]
+    let reference: &str = &owned;
     #[cfg(not(windows))]
-    let reference = REFERENCE;
+    let reference: &str = REFERENCE;
     let config = Config::parse(reference).unwrap();
     let defaults = Config::default();
     assert_eq!(config.gate, defaults.gate);

@@ -10,7 +10,7 @@
 //! asks; a relative value is ignored.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Directory name under the platform directories.
 pub const APP_DIR: &str = "corroborant";
@@ -26,13 +26,28 @@ pub struct PlatformDirs {
     pub data_dir: PathBuf,
 }
 
+fn is_absolute_for(os: &str, path: &Path) -> bool {
+    if os == std::env::consts::OS {
+        path.is_absolute()
+    } else if os == "windows" {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        bytes.starts_with(br"\\")
+            || (bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/'))
+    } else {
+        path.as_os_str().as_encoded_bytes().starts_with(b"/")
+    }
+}
+
 /// The platform directories for `os` (as in `std::env::consts::OS`), reading
 /// environment variables through `var`; `None` when the needed variables are unset.
 pub fn platform_dirs(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PlatformDirs> {
     let absolute = |name: &str| {
         var(name)
             .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
+            .filter(|path| is_absolute_for(os, path))
     };
     let (config_dir, data_dir) = match os {
         "windows" => (absolute("APPDATA")?, absolute("LOCALAPPDATA")?),
