@@ -38,7 +38,7 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
 done
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  printf '### Sync Nightly\n\n- **Result:** FAIL\n- **Classification:** `%s`\n- **Attempts:** %s/%s\n' "$kind" "$attempt" "$MAX_ATTEMPTS" >>"$GITHUB_STEP_SUMMARY"
+  printf "### Sync Nightly\n\n- **Result:** FAIL\n- **Classification:** \`%s\`\n- **Attempts:** %s/%s\n" "$kind" "$attempt" "$MAX_ATTEMPTS" >>"$GITHUB_STEP_SUMMARY"
 fi
 echo "error: sync-nightly failed ($kind after $attempt attempt(s))" >&2
 exit 1

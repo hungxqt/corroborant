@@ -42,10 +42,15 @@ use tonic::codegen::http::uri::PathAndQuery;
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 use tonic_prost::ProstCodec;
 
-static CLOCK_MICROS: AtomicI64 = AtomicI64::new(1_800_000_000 * 1_000_000);
+static MTLS_CLOCK_MICROS: AtomicI64 = AtomicI64::new(1_800_000_000 * 1_000_000);
+static HTTP_CLOCK_MICROS: AtomicI64 = AtomicI64::new(1_800_000_000 * 1_000_000);
 
-fn test_clock() -> UtcTimestamp {
-    UtcTimestamp::from_unix_micros(CLOCK_MICROS.load(Ordering::SeqCst)).unwrap()
+fn mtls_clock() -> UtcTimestamp {
+    UtcTimestamp::from_unix_micros(MTLS_CLOCK_MICROS.load(Ordering::SeqCst)).unwrap()
+}
+
+fn http_clock() -> UtcTimestamp {
+    UtcTimestamp::from_unix_micros(HTTP_CLOCK_MICROS.load(Ordering::SeqCst)).unwrap()
 }
 
 struct EphemeralPki {
@@ -131,6 +136,7 @@ struct TestEnv {
     rev_key: OperatorKey,
     tombstone_signer: Arc<OperatorKey>,
     update_signer: OperatorKey,
+    clock: fn() -> UtcTimestamp,
     http_tx: Option<oneshot::Sender<()>>,
     grpc_tx: Option<oneshot::Sender<()>>,
 }
@@ -146,9 +152,14 @@ impl Drop for TestEnv {
     }
 }
 
-async fn start_env(ca_pem: Vec<u8>, srv_cert: Vec<u8>, srv_key: Vec<u8>) -> (TestEnv, String) {
+async fn start_env(
+    ca_pem: Vec<u8>,
+    srv_cert: Vec<u8>,
+    srv_key: Vec<u8>,
+    clock: fn() -> UtcTimestamp,
+) -> (TestEnv, String) {
     ensure_rustls_provider();
-    let now = test_clock();
+    let now = clock();
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("p4.sqlite"), now)
         .await
@@ -233,7 +244,7 @@ async fn start_env(ca_pem: Vec<u8>, srv_cert: Vec<u8>, srv_key: Vec<u8>) -> (Tes
         .unwrap();
 
     let mut state = AppState::new(store.clone(), None).unwrap();
-    state.clock = test_clock;
+    state.clock = clock;
     state.tombstone_signer = Some(Arc::clone(&tombstone_signer));
     state
         .trusted_update_keys
@@ -257,7 +268,7 @@ async fn start_env(ca_pem: Vec<u8>, srv_cert: Vec<u8>, srv_key: Vec<u8>) -> (Tes
         store: store.clone(),
         boundary: bnd.clone(),
         service_actor: admin_id.clone(),
-        clock: test_clock,
+        clock,
     };
     let tls_cfg = FleetTlsConfig {
         server_cert_pem: srv_cert,
@@ -283,6 +294,7 @@ async fn start_env(ca_pem: Vec<u8>, srv_cert: Vec<u8>, srv_key: Vec<u8>) -> (Tes
         rev_key,
         tombstone_signer,
         update_signer,
+        clock,
         http_tx: Some(http_tx),
         grpc_tx: Some(grpc_tx),
     };
@@ -291,7 +303,7 @@ async fn start_env(ca_pem: Vec<u8>, srv_cert: Vec<u8>, srv_key: Vec<u8>) -> (Tes
 
 async fn signed_http(
     client: &Client,
-    base_url: &str,
+    env: &TestEnv,
     key: &OperatorKey,
     method: Method,
     pq: &str,
@@ -300,9 +312,9 @@ async fn signed_http(
     let raw = body
         .map(|v| serde_json::to_vec(&v).unwrap())
         .unwrap_or_default();
-    let hdrs = sign_http_request(key, method.as_str(), pq, test_clock(), &raw);
+    let hdrs = sign_http_request(key, method.as_str(), pq, (env.clock)(), &raw);
     let mut req = client
-        .request(method, format!("{base_url}{pq}"))
+        .request(method, format!("{}{pq}", env.base_url))
         .header("content-type", "application/json");
     for (k, v) in hdrs {
         req = req.header(k, v);
@@ -349,7 +361,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
         rogue_cert: rogue_c,
         rogue_key: rogue_k,
     } = make_ephemeral_pki();
-    let (env, grpc_url) = start_env(ca.clone(), srv_c, srv_k).await;
+    let (env, grpc_url) = start_env(ca.clone(), srv_c, srv_k, mtls_clock).await;
     let client = Client::new();
 
     // 1. Rogue self-signed client cert MUST fail mTLS handshake!
@@ -372,7 +384,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     // 2. Issue one-time enrollment tokens via HTTP API (canary + prod).
     let (st, tok1_val) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/enroll-tokens", env.bnd),
@@ -384,7 +396,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
 
     let (st, tok2_val) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/enroll-tokens", env.bnd),
@@ -445,7 +457,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     // 4. Signed telemetry accepted; tampered rejected.
     let agt1 = AgentId::parse(&e1.agent_id).unwrap();
     let payload = r#"{"ok":true}"#;
-    let dig = kp4::telemetry_digest(&agt1, 1, test_clock(), payload).unwrap();
+    let dig = kp4::telemetry_digest(&agt1, 1, mtls_clock(), payload).unwrap();
     let sig = to_hex(&c1_sign.sign_raw(dig.as_bytes()));
     let tel: TelemetryResponse = grpc_call(
         &ch1,
@@ -455,7 +467,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
             seq: 1,
             payload_jcs: payload.to_owned(),
             signature_hex: sig.clone(),
-            occurred_at: test_clock().to_string(),
+            occurred_at: mtls_clock().to_string(),
         },
     )
     .await
@@ -469,7 +481,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
             seq: 2,
             payload_jcs: payload.to_owned(),
             signature_hex: "00".repeat(64),
-            occurred_at: test_clock().to_string(),
+            occurred_at: mtls_clock().to_string(),
         },
     )
     .await;
@@ -481,7 +493,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     let upd_dig = kp4::update_manifest_digest("1.1.0", "rel-1", None, &art).unwrap();
     let (st_rogue, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/update-manifests", env.bnd),
@@ -497,7 +509,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     assert_eq!(st_rogue, StatusCode::FORBIDDEN);
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/update-manifests", env.bnd),
@@ -514,7 +526,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
 
     let (st, rol_val) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/rollouts", env.bnd),
@@ -571,7 +583,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     // Version floor marks prod agent stale; canary still unhealthy so rol2 auto-halts on heartbeat.
     let (st, rol2_val) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/rollouts", env.bnd),
@@ -602,7 +614,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     assert_eq!(hb_stale.rollout_state, "halted");
 
     // Advance clock 1s, report healthy canary on target version, create a fresh rollout rol3, and promote!
-    CLOCK_MICROS.fetch_add(1_000_000, Ordering::SeqCst);
+    MTLS_CLOCK_MICROS.fetch_add(1_000_000, Ordering::SeqCst);
     let _: HeartbeatResponse = grpc_call(
         &ch1,
         PATH_HEARTBEAT,
@@ -617,7 +629,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     .unwrap();
     let (st, rol3_val) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/rollouts", env.bnd),
@@ -633,7 +645,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     let rol3_id = rol3_val["id"].as_str().unwrap().to_owned();
     let (st, prom) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!(
@@ -649,7 +661,7 @@ async fn p4_mtls_fleet_lifecycle_canary_autohalt_and_revocation() {
     // 6. Revoke canary cert -> subsequent heartbeat fails closed.
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/fleet/revocations", env.bnd),
@@ -679,13 +691,13 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
         srv_key: srv_k,
         ..
     } = make_ephemeral_pki();
-    let (env, _grpc_url) = start_env(ca, srv_c, srv_k).await;
+    let (env, _grpc_url) = start_env(ca, srv_c, srv_k, http_clock).await;
     let client = Client::new();
 
     // Detection + poison pill + correlation.
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/detections", env.bnd),
@@ -695,14 +707,14 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
             "event_kind": "process.anomaly",
             "severity": "high",
             "payload": {"correlation_key": "k1"},
-            "occurred_at": test_clock().to_string(),
+            "occurred_at": http_clock().to_string(),
         })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/detections", env.bnd),
@@ -712,14 +724,14 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
             "event_kind": "poison.malformed",
             "severity": "low",
             "payload": {},
-            "occurred_at": test_clock().to_string(),
+            "occurred_at": http_clock().to_string(),
         })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
     let (st, corr) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/incidents", env.bnd),
@@ -733,7 +745,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     // Response propose -> reviewer approve -> apply (`verified: false`) -> verify -> confirmed.
     let (st, prop) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/responses", env.bnd),
@@ -752,7 +764,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     let oid = prop["id"].as_str().unwrap();
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.rev_key,
         Method::POST,
         &format!("/v1/boundaries/{}/responses/{oid}/approve", env.bnd),
@@ -762,7 +774,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     assert_eq!(st, StatusCode::OK);
     let (st, applied) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/responses/{oid}/apply", env.bnd),
@@ -774,7 +786,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     assert_eq!(applied["verified"], false);
     let (st, ver) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.rev_key,
         Method::POST,
         &format!("/v1/boundaries/{}/responses/{oid}/verify", env.bnd),
@@ -787,7 +799,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     // Cloud posture rejects write op, accepts read-only op.
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/cloud/posture", env.bnd),
@@ -802,7 +814,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, cp) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/cloud/posture", env.bnd),
@@ -820,7 +832,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     // Legal hold blocks erasure; release permits projection-only erasure; 7y expiry works.
     let (st, hold) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/governance/holds", env.bnd),
@@ -833,7 +845,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     let hid = hold["id"].as_str().unwrap();
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/governance/erasure", env.bnd),
@@ -843,7 +855,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, _) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/governance/holds/{hid}/release", env.bnd),
@@ -853,7 +865,7 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     assert_eq!(st, StatusCode::OK);
     let (st, erased) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/governance/erasure", env.bnd),
@@ -864,14 +876,14 @@ async fn p4_http_detections_response_cloud_and_data_governance() {
     assert_eq!(erased["state"], "completed");
 
     // Advance clock > 7 years and expire evidence chain with configured tombstone signer.
-    let old_cutoff = test_clock().to_string();
-    CLOCK_MICROS.store(
-        test_clock().unix_micros() + (SEVEN_YEARS_SECONDS + 100) * 1_000_000,
+    let old_cutoff = http_clock().to_string();
+    HTTP_CLOCK_MICROS.store(
+        http_clock().unix_micros() + (SEVEN_YEARS_SECONDS + 100) * 1_000_000,
         Ordering::SeqCst,
     );
     let (st, exp) = signed_http(
         &client,
-        &env.base_url,
+        &env,
         &env.admin_key,
         Method::POST,
         &format!("/v1/boundaries/{}/governance/chain-expiry", env.bnd),
