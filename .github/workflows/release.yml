@@ -554,8 +554,17 @@ jobs:
           COSIGN_CERT_ISSUER: "https://token.actions.githubusercontent.com"
         run: |
           set -euo pipefail
-          python3 scripts/ci/publish_release.py \
-            --repo "$GH_REPO" \
-            --tag "$TAG" \
-            --expected-sha "$SHA" \
-            --dist-dir release-dist
+          if [ -f "release/notes/${TAG}.md" ]; then
+            python3 scripts/ci/publish_release.py \
+              --repo "$GH_REPO" \
+              --tag "$TAG" \
+              --expected-sha "$SHA" \
+              --dist-dir release-dist \
+              --notes-file "release/notes/${TAG}.md"
+          else
+            python3 scripts/ci/publish_release.py \
+              --repo "$GH_REPO" \
+              --tag "$TAG" \
+              --expected-sha "$SHA" \
+              --dist-dir release-dist
+          fi

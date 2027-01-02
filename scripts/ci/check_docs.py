@@ -39,6 +39,9 @@ def check_markdown_links(root: Path) -> list[str]:
     rel_md = root / "release" / "README.md"
     if rel_md.is_file():
         md_files.append(rel_md)
+    rel_notes = root / "release" / "notes"
+    if rel_notes.is_dir():
+        md_files.extend(sorted(rel_notes.glob("*.md")))
     docs_dir = root / "docs"
     if docs_dir.is_dir():
         md_files.extend(sorted(docs_dir.rglob("*.md")))

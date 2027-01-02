@@ -230,9 +230,13 @@ def publish_release(
     dry_run: bool = False,
     cosign_identity: str | None = None,
     cosign_issuer: str | None = None,
+    notes_file: Path | None = None,
     runner: Callable[[list[str]], CmdResult] = default_runner,
 ) -> dict[str, Any]:
     cls = classify_release_tag(tag)
+    if notes_file is not None:
+        if not notes_file.is_file() or not notes_file.read_text(encoding="utf-8").strip():
+            raise ValueError(f"release notes file {notes_file} is missing or empty")
     assets = sorted((p for p in dist_dir.iterdir() if p.is_file()), key=lambda p: p.name)
     if not assets:
         raise ValueError(f"dist directory {dist_dir} has no assets")
@@ -304,13 +308,15 @@ def publish_release(
             repo,
             "--title",
             f"Corroborant {tag}",
-            "--generate-notes",
             "--draft",
             "--target",
             expected_sha,
         ]
-        if cls.is_prerelease:
-            create_cmd.append("--prerelease")
+        if notes_file is not None:
+            create_cmd.extend(["--notes-file", str(notes_file)])
+        else:
+            create_cmd.append("--generate-notes")
+        create_cmd.append("--prerelease=false")
         cr = runner(create_cmd)
         if cr.returncode != 0:
             kind = _classify_gh_error(cr.stderr)
@@ -410,7 +416,19 @@ def publish_release(
                     tmp_dir=tmp_dir,
                 )
 
-            pub = runner(["gh", "release", "edit", tag, "--repo", repo, "--draft=false"])
+            pub_cmd = [
+                "gh",
+                "release",
+                "edit",
+                tag,
+                "--repo",
+                repo,
+                "--draft=false",
+                "--prerelease=false",
+            ]
+            if notes_file is not None:
+                pub_cmd.extend(["--notes-file", str(notes_file)])
+            pub = runner(pub_cmd)
             if pub.returncode != 0:
                 kind = _classify_gh_error(pub.stderr)
                 raise RuntimeError(f"failed publishing draft release {tag} ({kind}): {pub.stderr.strip()}")
@@ -438,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dist-dir", type=Path, required=True)
     parser.add_argument("--cosign-identity", default=os.environ.get("COSIGN_CERT_IDENTITY"))
     parser.add_argument("--cosign-issuer", default=os.environ.get("COSIGN_CERT_ISSUER"))
+    parser.add_argument("--notes-file", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -453,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             cosign_identity=args.cosign_identity,
             cosign_issuer=args.cosign_issuer,
+            notes_file=args.notes_file.resolve() if args.notes_file is not None else None,
         )
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0

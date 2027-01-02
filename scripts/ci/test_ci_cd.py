@@ -800,8 +800,12 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(out["verified_count"], 2)
             self.assertFalse(any("--clobber" in c for c in calls))
             self.assertTrue(any("--draft" in c for c in calls))
-            self.assertTrue(any("--prerelease" in c for c in calls))
-            self.assertTrue(any("--draft=false" in c for c in calls))
+            self.assertFalse(any("--prerelease" in c for c in calls))
+            create_call = next(c for c in calls if c[:3] == ["gh", "release", "create"])
+            edit_call = next(c for c in calls if c[:3] == ["gh", "release", "edit"])
+            self.assertIn("--prerelease=false", create_call)
+            self.assertIn("--prerelease=false", edit_call)
+            self.assertIn("--draft=false", edit_call)
 
     def test_resumes_incomplete_draft_and_skips_matching_asset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1165,6 +1169,82 @@ class PublishReleaseTests(unittest.TestCase):
                     dist_dir=dist,
                     runner=mismatch_tag_runner,
                 )
+
+    def test_notes_file_used_on_create_and_publish_and_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist = self._make_dist(tmp_path)
+            sha = "5" * 40
+            missing = tmp_path / "missing.md"
+            with self.assertRaisesRegex(ValueError, "missing or empty"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant",
+                    tag="v0.1.0-alpha.3",
+                    expected_sha=sha,
+                    dist_dir=dist,
+                    notes_file=missing,
+                    runner=lambda _: pr.CmdResult(0, ""),
+                )
+            empty = tmp_path / "empty.md"
+            empty.write_text("   \n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing or empty"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant",
+                    tag="v0.1.0-alpha.3",
+                    expected_sha=sha,
+                    dist_dir=dist,
+                    notes_file=empty,
+                    runner=lambda _: pr.CmdResult(0, ""),
+                )
+
+            notes = tmp_path / "v0.1.0-alpha.3.md"
+            notes.write_text("# Corroborant v0.1.0-alpha.3\n", encoding="utf-8")
+            calls: list[list[str]] = []
+            uploaded: set[str] = set()
+
+            def runner(args: list[str]) -> pr.CmdResult:
+                calls.append(args)
+                if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    if not uploaded:
+                        return pr.CmdResult(1, "", "HTTP 404: Not Found")
+                    assets = [
+                        {
+                            "name": n,
+                            "size": (dist / n).stat().st_size,
+                            "digest": f"sha256:{pr.sha256_file(dist / n)}",
+                        }
+                        for n in sorted(uploaded)
+                    ]
+                    return pr.CmdResult(0, json.dumps({"id": 77, "draft": True, "assets": assets}))
+                if args[:2] == ["gh", "api"] and "releases?per_page=100" in args[2]:
+                    return pr.CmdResult(0, json.dumps([]))
+                if args[:3] == ["gh", "release", "create"]:
+                    return pr.CmdResult(0, "")
+                if args[:3] == ["gh", "release", "upload"]:
+                    uploaded.add(Path(args[4]).name)
+                    return pr.CmdResult(0, "")
+                if args[:3] == ["gh", "release", "edit"]:
+                    return pr.CmdResult(0, "")
+                raise AssertionError(f"unexpected call: {args}")
+
+            out = pr.publish_release(
+                repo="hungxqt/corroborant",
+                tag="v0.1.0-alpha.3",
+                expected_sha=sha,
+                dist_dir=dist,
+                notes_file=notes,
+                runner=runner,
+            )
+            self.assertEqual(out["action"], "published-new-draft")
+            create_call = next(c for c in calls if c[:3] == ["gh", "release", "create"])
+            edit_call = next(c for c in calls if c[:3] == ["gh", "release", "edit"])
+            self.assertIn("--notes-file", create_call)
+            self.assertIn(str(notes), create_call)
+            self.assertNotIn("--generate-notes", create_call)
+            self.assertIn("--notes-file", edit_call)
+            self.assertIn(str(notes), edit_call)
 
 
 class CheckDocsTests(unittest.TestCase):
