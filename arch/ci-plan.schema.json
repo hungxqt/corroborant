@@ -67,6 +67,7 @@
         "clippy",
         "test",
         "postgres",
+        "browser_e2e",
         "web",
         "msrv",
         "supply_chain",

@@ -34,6 +34,7 @@ import check_docs  # noqa: E402
 import detect_changes as dc  # noqa: E402
 import evaluate_required as er  # noqa: E402
 import publish_release as pr  # noqa: E402
+import release_policy as rp  # noqa: E402
 import verify_release_ci as vr  # noqa: E402
 
 
@@ -129,6 +130,7 @@ class RealRepoChangeDetectionTests(unittest.TestCase):
             "clippy",
             "test",
             "postgres",
+            "browser_e2e",
             "web",
             "msrv",
             "supply_chain",
@@ -595,28 +597,75 @@ class EvaluateRequiredTests(unittest.TestCase):
 
 
 class VerifyReleaseCiTests(unittest.TestCase):
-    FULL_JOBS = (
-        "ci-required",
-        "fmt",
-        "checks",
-        "clippy",
-        "test (ubuntu-24.04)",
-        "test (macos-15)",
-        "test (windows-2025)",
-        "postgres",
-        "web",
-        "msrv",
-        "supply-chain",
-        "plugins-and-dogfood",
-        "release-dry-run",
-    )
+    FULL_JOBS = vr.DEFAULT_REQUIRED_FULL_CI_JOBS
 
     def test_semver_tag_parsing(self) -> None:
         self.assertEqual(vr.parse_semver_tag("v0.1.0"), ("0.1.0", False))
         self.assertEqual(vr.parse_semver_tag("v0.1.0-alpha.1"), ("0.1.0-alpha.1", True))
-        for bad in ("0.1.0", "v01.0.0", "v1.0", "v1.0.0 beta", ""):
+        self.assertEqual(vr.parse_semver_tag("v0.1.0+build-1"), ("0.1.0+build-1", False))
+        self.assertEqual(rp.classify_release_tag("v0.1.0-rc.1").requires_production_signing, True)
+        self.assertEqual(rp.classify_release_tag("v0.1.0-rc.1").allows_preview_signing, False)
+        for bad in ("0.1.0", "v01.0.0", "v1.0", "v1.0.0 beta", "", "v0.1.0-foo.1", "v0.1.0-rc"):
             with self.assertRaises(ValueError):
                 vr.parse_semver_tag(bad)
+
+    def test_shared_release_channel_vectors_match_python(self) -> None:
+        doc = json.loads((REPO_ROOT / "arch" / "release-channel-vectors.json").read_text(encoding="utf-8"))
+        for vec in doc["vectors"]:
+            tag = vec["tag"]
+            if vec["valid"]:
+                cls = rp.classify_release_tag(tag)
+                self.assertEqual(cls.version, vec["version"], tag)
+                self.assertEqual(cls.channel, vec["channel"], tag)
+                self.assertEqual(cls.is_prerelease, vec["is_prerelease"], tag)
+                self.assertEqual(cls.allows_preview_signing, vec["allows_preview_signing"], tag)
+                self.assertEqual(cls.requires_production_signing, vec["requires_production_signing"], tag)
+            else:
+                with self.assertRaises(ValueError, msg=f"expected invalid for {tag!r}"):
+                    rp.classify_release_tag(tag)
+
+    def test_browser_e2e_bench_and_release_vectors_routing(self) -> None:
+        config = dc.load_ci_config(REPO_ROOT)
+        p2d, _deps, rev, _src = dc.load_workspace_graph(REPO_ROOT, use_cargo_metadata=False)
+        for path, expected_jobs in (
+            ("scripts/e2e/run-pg-stack.mjs", ("web", "browser_e2e", "postgres", "workflow_lint")),
+            ("web/e2e/console.spec.ts", ("web", "browser_e2e", "postgres", "workflow_lint")),
+            ("scripts/bench/k6-local.js", ("workflow_lint", "browser_e2e")),
+            ("arch/release-channel-vectors.json", ("workflow_lint", "release_dry_run")),
+        ):
+            plan = dc.classify_paths([path], config=config, pkg_to_dir=p2d, rev_deps=rev)
+            self.assertEqual(plan["mode"], "selective", path)
+            for j in expected_jobs:
+                self.assertTrue(plan["jobs"][j]["run"], f"{path} should trigger {j}")
+
+    def test_verify_full_ci_paginates_filters_path_and_prefers_passing_rerun(self) -> None:
+        sha = "f" * 40
+        def fake_api(endpoint: str) -> tuple[int, str]:
+            if "/runs?" in endpoint and "&page=1" in endpoint:
+                filler = [{"id": i, "head_sha": "0" * 40, "status": "completed", "conclusion": "success"} for i in range(100)]
+                return 200, json.dumps({"total_count": 102, "workflow_runs": filler})
+            if "/runs?" in endpoint and "&page=2" in endpoint:
+                return 200, json.dumps({
+                    "total_count": 102,
+                    "workflow_runs": [
+                        {"id": 200, "run_attempt": 1, "head_sha": sha, "path": ".github/workflows/other.yml", "status": "completed", "conclusion": "success"},
+                        {"id": 201, "run_attempt": 1, "head_sha": sha, "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": "failure"},
+                        {"id": 201, "run_attempt": 2, "head_sha": sha, "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": "success"},
+                    ],
+                })
+            if "/jobs?" in endpoint and "&page=1" in endpoint:
+                first_half = [{"name": j, "conclusion": "success"} for j in self.FULL_JOBS[:8]] + [
+                    {"name": f"extra-{i}", "conclusion": "success"} for i in range(92)
+                ]
+                return 200, json.dumps({"total_count": 108, "jobs": first_half})
+            if "/jobs?" in endpoint and "&page=2" in endpoint:
+                rest = [{"name": j, "conclusion": "success"} for j in self.FULL_JOBS[8:]]
+                return 200, json.dumps({"total_count": 108, "jobs": rest})
+            raise AssertionError(f"unexpected endpoint {endpoint}")
+
+        out = vr.verify_full_ci_for_sha(repo="hungxqt/corroborant", sha=sha, gh_api=fake_api)
+        self.assertEqual(out["run_id"], 201)
+        self.assertEqual(out["run_attempt"], 2)
 
     def test_verify_full_ci_accepts_exact_sha_full_run(self) -> None:
         sha = "c" * 40
@@ -715,13 +764,28 @@ class PublishReleaseTests(unittest.TestCase):
             dist = self._make_dist(Path(tmp))
             calls: list[list[str]] = []
             sha = "1" * 40
+            uploaded_assets: list[dict] = []
 
             def fake_runner(args: list[str]) -> pr.CmdResult:
                 calls.append(args)
                 if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
                     return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
                 if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    # Real GitHub API returns 404 for draft releases.
                     return pr.CmdResult(1, "", "HTTP 404: Not Found")
+                if args[:2] == ["gh", "api"] and "releases?per_page=100" in args[2]:
+                    if not uploaded_assets:
+                        return pr.CmdResult(0, json.dumps([]))
+                    return pr.CmdResult(
+                        0,
+                        json.dumps([{"id": 77, "tag_name": "v0.1.0-alpha.1", "draft": True, "assets": uploaded_assets}]),
+                    )
+                if args[:3] == ["gh", "release", "upload"]:
+                    p = Path(args[4])
+                    uploaded_assets.append(
+                        {"name": p.name, "size": p.stat().st_size, "digest": f"sha256:{pr.sha256_file(p)}"}
+                    )
+                    return pr.CmdResult(0, "")
                 return pr.CmdResult(0, "")
 
             out = pr.publish_release(
@@ -733,6 +797,7 @@ class PublishReleaseTests(unittest.TestCase):
             )
             self.assertEqual(out["action"], "published-new-draft")
             self.assertEqual(sorted(out["uploaded"]), ["SHA256SUMS", "pkg.tar.gz"])
+            self.assertEqual(out["verified_count"], 2)
             self.assertFalse(any("--clobber" in c for c in calls))
             self.assertTrue(any("--draft" in c for c in calls))
             self.assertTrue(any("--prerelease" in c for c in calls))
@@ -742,17 +807,31 @@ class PublishReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = self._make_dist(Path(tmp))
             sha = "2" * 40
+            remote_assets = [{"name": "pkg.tar.gz", "size": (dist / "pkg.tar.gz").stat().st_size}]
 
             def fake_runner(args: list[str]) -> pr.CmdResult:
                 if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
                     return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
                 if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    return pr.CmdResult(1, "", "HTTP 404: Not Found")
+                if args[:2] == ["gh", "api"] and "releases?per_page=100" in args[2]:
                     return pr.CmdResult(
-                        0, json.dumps({"draft": True, "assets": [{"name": "pkg.tar.gz"}]})
+                        0, json.dumps([{"id": 88, "tag_name": "v0.1.0", "draft": True, "assets": remote_assets}])
                     )
+                if args[:2] == ["gh", "api"] and args[2].endswith("/releases/88"):
+                    return pr.CmdResult(
+                        0, json.dumps({"id": 88, "tag_name": "v0.1.0", "draft": True, "assets": remote_assets})
+                    )
+                if args[:3] == ["gh", "release", "upload"]:
+                    p = Path(args[4])
+                    remote_assets.append(
+                        {"name": p.name, "size": p.stat().st_size, "digest": f"sha256:{pr.sha256_file(p)}"}
+                    )
+                    return pr.CmdResult(0, "")
                 if args[:3] == ["gh", "release", "download"]:
+                    name = args[args.index("--pattern") + 1]
                     out_dir = Path(args[args.index("--dir") + 1])
-                    (out_dir / "pkg.tar.gz").write_bytes(b"archive-bytes")
+                    (out_dir / name).write_bytes((dist / name).read_bytes())
                     return pr.CmdResult(0, "")
                 return pr.CmdResult(0, "")
 
@@ -766,6 +845,188 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(out["action"], "resumed-and-published-draft")
             self.assertEqual(out["skipped"], ["pkg.tar.gz"])
             self.assertEqual(out["uploaded"], ["SHA256SUMS"])
+
+    def test_m2_post_upload_mismatch_missing_tag_429_unexpected_asset_and_sigstore_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = self._make_dist(Path(tmp))
+            (dist / "pkg.tar.gz.sigstore.json").write_bytes(b'{"local":true}')
+            sha = "5" * 40
+
+            # 1. Missing remote tag (404) fails closed instead of creating tag implicitly.
+            def no_tag_runner(args: list[str]) -> pr.CmdResult:
+                return pr.CmdResult(1, "", "HTTP 404: Not Found")
+
+            with self.assertRaisesRegex(ValueError, "does not exist"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=no_tag_runner
+                )
+
+            # 2. HTTP 429 rate-limited is classified distinctly.
+            def rate_limit_runner(args: list[str]) -> pr.CmdResult:
+                return pr.CmdResult(1, "", "HTTP 429: secondary rate limit exceeded")
+
+            with self.assertRaisesRegex(RuntimeError, "rate_limited"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=rate_limit_runner
+                )
+
+            # 3. Annotated tag resolves to expected commit SHA.
+            def annot_tag_runner(args: list[str]) -> pr.CmdResult:
+                if "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "tag", "sha": "a" * 40}}))
+                if "git/tags/" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": "b" * 40}}))
+                return pr.CmdResult(1, "", "HTTP 404")
+
+            with self.assertRaisesRegex(ValueError, "points to"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=annot_tag_runner
+                )
+
+            # 4. Unexpected extra remote asset aborts without mutating draft.
+            def extra_asset_runner(args: list[str]) -> pr.CmdResult:
+                if "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                return pr.CmdResult(0, json.dumps({"draft": True, "assets": [{"name": "surprise.bin"}]}))
+
+            with self.assertRaisesRegex(ValueError, "unexpected remote asset"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=extra_asset_runner
+                )
+
+            # 5. Duplicate remote asset name aborts.
+            def dup_asset_runner(args: list[str]) -> pr.CmdResult:
+                if "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                return pr.CmdResult(
+                    0, json.dumps({"draft": True, "assets": [{"name": "pkg.tar.gz"}, {"name": "pkg.tar.gz"}]})
+                )
+
+            with self.assertRaisesRegex(ValueError, "duplicate asset name"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=dup_asset_runner
+                )
+
+            # 6. Post-upload remote digest mismatch keeps draft unpublished.
+            edit_called = False
+            uploaded_bad: list[dict] = []
+
+            def bad_post_upload_runner(args: list[str]) -> pr.CmdResult:
+                nonlocal edit_called
+                if args[:3] == ["gh", "release", "edit"]:
+                    edit_called = True
+                    return pr.CmdResult(0, "")
+                if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    return pr.CmdResult(1, "", "HTTP 404: Not Found")
+                if args[:2] == ["gh", "api"] and "releases?per_page=100" in args[2]:
+                    if not uploaded_bad:
+                        return pr.CmdResult(0, json.dumps([]))
+                    return pr.CmdResult(
+                        0, json.dumps([{"id": 91, "tag_name": "v0.1.0", "draft": True, "assets": uploaded_bad}])
+                    )
+                if args[:3] == ["gh", "release", "upload"]:
+                    p = Path(args[4])
+                    bad_digest = "0" * 64 if p.name == "pkg.tar.gz" else pr.sha256_file(p)
+                    uploaded_bad.append({"name": p.name, "size": p.stat().st_size, "digest": f"sha256:{bad_digest}"})
+                    return pr.CmdResult(0, "")
+                return pr.CmdResult(0, "")
+
+            with self.assertRaisesRegex(ValueError, "digest conflict"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=bad_post_upload_runner
+                )
+            self.assertFalse(edit_called, "draft must NOT be published when post-upload digest mismatches")
+
+            # 7. Already-published release missing an asset refuses mutation.
+            def pub_missing_runner(args: list[str]) -> pr.CmdResult:
+                if "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                return pr.CmdResult(0, json.dumps({"draft": False, "assets": [{"name": "pkg.tar.gz"}]}))
+
+            with self.assertRaisesRegex(ValueError, "already published and missing asset"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=pub_missing_runner
+                )
+
+            # 8. Non-deterministic remote `.sigstore.json` reused only when cosign verifies it!
+            remote_bundle = b'{"remote_resigned":true}'
+            remote_bundle_sum = hashlib.sha256(remote_bundle).hexdigest()
+            draft_assets = [
+                {"name": "pkg.tar.gz", "size": (dist / "pkg.tar.gz").stat().st_size, "digest": f"sha256:{pr.sha256_file(dist / 'pkg.tar.gz')}"},
+                {"name": "pkg.tar.gz.sigstore.json", "size": len(remote_bundle), "digest": f"sha256:{remote_bundle_sum}"},
+            ]
+
+            def sigstore_resume_runner(args: list[str]) -> pr.CmdResult:
+                if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    return pr.CmdResult(1, "", "HTTP 404: Not Found")
+                if args[:2] == ["gh", "api"] and ("releases?per_page=100" in args[2] or args[2].endswith("/releases/95")):
+                    rel = {"id": 95, "tag_name": "v0.1.0", "draft": True, "assets": draft_assets}
+                    return pr.CmdResult(0, json.dumps([rel] if "per_page=100" in args[2] else rel))
+                if args[:3] == ["gh", "release", "download"]:
+                    out_dir = Path(args[args.index("--dir") + 1])
+                    (out_dir / "pkg.tar.gz.sigstore.json").write_bytes(remote_bundle)
+                    return pr.CmdResult(0, "")
+                if args[:2] == ["cosign", "verify-blob"]:
+                    return pr.CmdResult(0, "Verified OK")
+                if args[:3] == ["gh", "release", "upload"]:
+                    p = Path(args[4])
+                    draft_assets.append({"name": p.name, "size": p.stat().st_size, "digest": f"sha256:{pr.sha256_file(p)}"})
+                    return pr.CmdResult(0, "")
+                return pr.CmdResult(0, "")
+
+            res = pr.publish_release(
+                repo="hungxqt/corroborant",
+                tag="v0.1.0",
+                expected_sha=sha,
+                dist_dir=dist,
+                cosign_identity="https://github.com/hungxqt/corroborant/.github/workflows/release.yml@refs/tags/v0.1.0",
+                cosign_issuer="https://token.actions.githubusercontent.com",
+                runner=sigstore_resume_runner,
+            )
+            self.assertEqual(res["reused_bundles"], ["pkg.tar.gz.sigstore.json"])
+            self.assertEqual(res["uploaded"], ["SHA256SUMS"])
+
+            # 9. Invalid remote sigstore bundle fails closed.
+            def bad_sigstore_runner(args: list[str]) -> pr.CmdResult:
+                if args[:2] == ["cosign", "verify-blob"]:
+                    return pr.CmdResult(1, "", "Error: verification failed")
+                return sigstore_resume_runner(args)
+
+            with self.assertRaisesRegex(ValueError, "digest conflict for existing sigstore bundle"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant",
+                    tag="v0.1.0",
+                    expected_sha=sha,
+                    dist_dir=dist,
+                    cosign_identity="id",
+                    cosign_issuer="iss",
+                    runner=bad_sigstore_runner,
+                )
+
+            # 10. Duplicate drafts matching the same tag fail closed.
+            def dup_draft_runner(args: list[str]) -> pr.CmdResult:
+                if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    return pr.CmdResult(1, "", "HTTP 404: Not Found")
+                if args[:2] == ["gh", "api"] and "releases?per_page=100" in args[2]:
+                    return pr.CmdResult(
+                        0,
+                        json.dumps([
+                            {"id": 101, "tag_name": "v0.1.0", "draft": True, "assets": []},
+                            {"id": 102, "tag_name": "v0.1.0", "draft": True, "assets": []},
+                        ]),
+                    )
+                return pr.CmdResult(0, "")
+
+            with self.assertRaisesRegex(ValueError, "multiple releases/drafts"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant", tag="v0.1.0", expected_sha=sha, dist_dir=dist, runner=dup_draft_runner
+                )
 
     def test_already_published_identical_is_noop_and_digest_conflict_aborts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -819,7 +1080,7 @@ class PublishReleaseTests(unittest.TestCase):
                     name = args[args.index("--pattern") + 1]
                     out_dir = Path(args[args.index("--dir") + 1])
                     if name == "pkg.tar.gz":
-                        (out_dir / name).write_bytes(b"TAMPERED")
+                        (out_dir / name).write_bytes(b"TAMPEREDBYTES")
                     else:
                         (out_dir / name).write_bytes((dist / name).read_bytes())
                     return pr.CmdResult(0, "")
@@ -832,6 +1093,30 @@ class PublishReleaseTests(unittest.TestCase):
                     expected_sha=sha,
                     dist_dir=dist,
                     runner=conflict_runner,
+                )
+
+            def size_conflict_runner(args: list[str]) -> pr.CmdResult:
+                if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
+                    return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+                if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
+                    return pr.CmdResult(
+                        0,
+                        json.dumps({"draft": False, "assets": [{"name": "SHA256SUMS"}, {"name": "pkg.tar.gz", "size": 8}]}),
+                    )
+                if args[:3] == ["gh", "release", "download"]:
+                    name = args[args.index("--pattern") + 1]
+                    out_dir = Path(args[args.index("--dir") + 1])
+                    (out_dir / name).write_bytes((dist / name).read_bytes())
+                    return pr.CmdResult(0, "")
+                return pr.CmdResult(0, "")
+
+            with self.assertRaisesRegex(ValueError, "size conflict"):
+                pr.publish_release(
+                    repo="hungxqt/corroborant",
+                    tag="v0.1.0",
+                    expected_sha=sha,
+                    dist_dir=dist,
+                    runner=size_conflict_runner,
                 )
 
     def test_distinguishes_403_and_500_from_404_and_checks_tag_sha(self) -> None:

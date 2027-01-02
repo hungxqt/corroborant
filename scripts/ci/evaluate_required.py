@@ -24,6 +24,7 @@ REQUIRED_JOBS = {
     "clippy": "clippy",
     "test": "test",
     "postgres": "postgres",
+    "browser_e2e": "browser-e2e",
     "web": "web",
     "msrv": "msrv",
     "supply_chain": "supply-chain",

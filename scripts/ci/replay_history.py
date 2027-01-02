@@ -22,6 +22,7 @@ JOB_EST_SECONDS = {
     "clippy": 110,
     "test": 279 + 300 + 332,  # ubuntu + macos + windows
     "postgres": 140,
+    "browser_e2e": 150,
     "web": 45,
     "msrv": 110,
     "supply_chain": 26,

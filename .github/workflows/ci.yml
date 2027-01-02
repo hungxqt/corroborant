@@ -49,6 +49,7 @@ jobs:
       run_clippy: ${{ steps.detect.outputs.run_clippy }}
       run_test: ${{ steps.detect.outputs.run_test }}
       run_postgres: ${{ steps.detect.outputs.run_postgres }}
+      run_browser_e2e: ${{ steps.detect.outputs.run_browser_e2e }}
       run_web: ${{ steps.detect.outputs.run_web }}
       run_msrv: ${{ steps.detect.outputs.run_msrv }}
       run_supply_chain: ${{ steps.detect.outputs.run_supply_chain }}
@@ -179,6 +180,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
           fi
           python3 -c 'import pathlib, yaml; [yaml.safe_load(p.read_text(encoding="utf-8")) for p in list(pathlib.Path(".github/workflows").glob("*.yml")) + list(pathlib.Path(".github/actions").rglob("*.yml"))]'
+          node --check scripts/bench/k6-local.js
           python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
 
   fmt:
@@ -386,6 +388,72 @@ jobs:
           cargo test -p corro-store-postgres --locked --test postgres_rls -- --nocapture
           cargo test -p corro-server --locked --test server_integration postgres_server_cross_tenant_http_isolation -- --nocapture
 
+  browser-e2e:
+    name: browser-e2e
+    needs: [detect-changes, web]
+    if: >-
+      always()
+      && needs.detect-changes.result == 'success'
+      && (needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_browser_e2e == 'true')
+      && (needs.web.result == 'success' || needs.web.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      pg:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres_pw
+          POSTGRES_DB: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.web.result == 'success'
+        with:
+          name: web-dist-${{ github.run_id }}
+          path: web/dist
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          prefix-key: v1-ci
+          shared-key: browser-e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Provision PostgreSQL roles and build standalone corro-server
+        run: |
+          set -euo pipefail
+          PGPASSWORD=postgres_pw psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres <<'SQL'
+          CREATE ROLE corro_migrator LOGIN PASSWORD 'migrator_pw' NOSUPERUSER NOBYPASSRLS CREATEDB;
+          CREATE ROLE corro_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOBYPASSRLS;
+          CREATE DATABASE corro_e2e OWNER corro_migrator;
+          GRANT ALL PRIVILEGES ON DATABASE corro_e2e TO corro_migrator;
+          SQL
+          cargo build --locked -p corro-server --bin corro-server
+      - name: Install Playwright Chromium and run real-persistence Browser E2E
+        env:
+          CORRO_PG_MODE: direct
+          CORRO_PG_PORT: "5432"
+          CORRO_E2E_DB: corro_e2e
+          CORRO_E2E_PORT: "18089"
+          CORRO_RUN_K6: "0"
+          CORRO_PG_ADMIN_URL: postgres://postgres:postgres_pw@127.0.0.1:5432/postgres
+          CORRO_PG_MIGRATOR_URL: postgres://corro_migrator:migrator_pw@127.0.0.1:5432/corro_e2e
+          CORRO_PG_APP_URL: postgres://corro_app:app_pw@127.0.0.1:5432/corro_e2e
+        run: |
+          set -euo pipefail
+          if [ ! -d web/dist ]; then
+            (cd web && npm ci --no-audit --no-fund && npm run build)
+          else
+            (cd web && npm ci --no-audit --no-fund)
+          fi
+          (cd web && npx playwright-core install chromium && npx playwright-core install-deps chromium)
+          node scripts/e2e/run-pg-stack.mjs
+
   msrv:
     name: msrv
     needs: [detect-changes]
@@ -451,7 +519,9 @@ jobs:
       - run: cargo xtask trust-verify --trusted-keys target/dev-keys/trusted-keys.json --plugins-dir target/plugins
       - run: cargo test -p corro-plugin-host --locked -- --ignored
       - run: cargo test -p corro --locked --test leak -- --ignored
-      - run: cargo build --locked -p corro -p corro-server -p corro-agent
+      - run: cargo build --locked -p corro --bin corro
+      - run: cargo build --locked -p corro-server --bin corro-server
+      - run: cargo build --locked -p corro-agent --bin corro-agent
       - name: Run isolated CLI dogfood check
         run: bash scripts/ci/dogfood.sh
       - name: Remove dev signing keys before cache post-save
@@ -491,9 +561,11 @@ jobs:
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/sbom" "$tmp/out1" "$tmp/out2"
-          printf '%s' '{"bomFormat":"CycloneDX","specVersion":"1.7","serialNumber":"urn:uuid:00000000-0000-4000-8000-000000000001","version":1,"components":[]}' >"$tmp/sbom/dryrun.cdx.json"
           cargo xtask build-plugins --dev-key
-          cargo build --locked -p corro -p corro-server -p corro-agent
+          cargo build --locked -p corro --bin corro
+          cargo build --locked -p corro-server --bin corro-server
+          cargo build --locked -p corro-agent --bin corro-agent
+          cargo xtask sbom-bundle --out "$tmp/sbom"
           ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           tgt="x86_64-unknown-linux-gnu"
           epoch="$(git log -1 --format=%ct)"
@@ -507,11 +579,9 @@ jobs:
           cmp "$tmp/out1/$arch" "$tmp/out2/$arch"
           cargo xtask release-manifest --dist-dir "$tmp/out1" --version "$ver" --commit "$SHA"
           cargo xtask verify-package --dist-dir "$tmp/out1" --archive "$arch" --work-dir "$tmp/corro verify space"
+          cargo xtask verify-package --dist-dir "$tmp/out1" --archive "$arch" --work-dir "$tmp/corro verify static" --static-only
           python3 scripts/ci/publish_release.py --tag "v${ver}" --dist-dir "$tmp/out1" --dry-run >/dev/null
-          if cargo xtask release-check --tag v0.1.0; then
-            echo "::error::stable release-check must fail closed without enrolled trust root"
-            exit 1
-          fi
+          cargo test -p xtask --locked release_check
           cargo xtask release-check --tag "v${ver}"
       - name: Remove dev signing keys before cache post-save
         if: always()
@@ -530,6 +600,7 @@ jobs:
       - clippy
       - test
       - postgres
+      - browser-e2e
       - web
       - msrv
       - supply-chain

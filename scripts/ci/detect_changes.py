@@ -34,6 +34,7 @@ REQUIRED_JOB_KEYS = [
     "clippy",
     "test",
     "postgres",
+    "browser_e2e",
     "web",
     "msrv",
     "supply_chain",
@@ -436,6 +437,7 @@ def make_full_plan(
             "clippy": _job(True, "Full CI"),
             "test": _job(True, "Full CI"),
             "postgres": _job(True, "Full CI"),
+            "browser_e2e": _job(True, "Full CI"),
             "web": _job(True, "Full CI"),
             "msrv": _job(True, "Full CI"),
             "supply_chain": _job(True, "Full CI"),
@@ -631,6 +633,7 @@ def classify_paths(
     run_test = has_any_rust
     run_postgres = "postgres" in flags or bool(product_impacted & postgres_pkgs)
     run_web = "web" in flags or bool(product_impacted & web_pkgs)
+    run_browser_e2e = "browser_e2e" in flags or run_web
     run_msrv = has_any_rust or "msrv" in flags
     run_supply = "supply_chain" in flags or crate_manifest_changed
     run_plugins = "plugins" in flags or bool(product_impacted & plugin_pkgs)
@@ -667,6 +670,7 @@ def classify_paths(
             "clippy": _job(run_clippy, f"Clippy ({cargo_scope})" if run_clippy else "No impacted Rust crates"),
             "test": _job(run_test, f"Tests ({cargo_scope}, 3 OS)" if run_test else "No impacted Rust crates"),
             "postgres": _job(run_postgres, "Store/PG/server impacted" if run_postgres else "No PG/server impact"),
+            "browser_e2e": _job(run_browser_e2e, "Web UI, E2E, bench, or server impacted" if run_browser_e2e else "No Web UI/E2E impact"),
             "web": _job(run_web, "Web UI or server impacted" if run_web else "No Web UI impact"),
             "msrv": _job(run_msrv, f"MSRV check ({cargo_scope})" if run_msrv else "No impacted Rust crates"),
             "supply_chain": _job(run_supply, "Manifest/lockfile/policy changed" if run_supply else "No dependency policy input changed"),

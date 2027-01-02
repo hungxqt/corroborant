@@ -43,6 +43,7 @@ pure_doc_globs = [
   "docs/reference/operations.md",
   "docs/reports/implementation-report.md",
   "docs/reports/p5-*.md",
+  "docs/reports/rc-*.md",
   "docs/reports/ci-cd-optimization.md",
 ]
 
@@ -158,8 +159,29 @@ reason = "Legal notices, trust root, and offline signatures are embedded in rele
 id = "web-frontend"
 patterns = ["web/**"]
 seed_packages = ["corro-server"]
-flags = ["web"]
-reason = "Read-only React/TypeScript/Vite Web Console assets served and tested by corro-server (p1_routes.rs)"
+flags = ["web", "browser_e2e"]
+reason = "Read-only React/TypeScript/Vite Web Console assets served and tested by corro-server (p1_routes.rs) and Playwright E2E"
+
+[[external_rules]]
+id = "browser-e2e-and-bench"
+patterns = ["scripts/e2e/**", "web/e2e/**"]
+seed_packages = ["corro-server"]
+flags = ["web", "browser_e2e", "postgres", "workflow_lint"]
+reason = "Browser E2E harness and specs test live corro-server + PostgreSQL 16 + Web UI persistence"
+
+[[external_rules]]
+id = "bench-scripts"
+patterns = ["scripts/bench/**"]
+seed_packages = []
+flags = ["workflow_lint", "browser_e2e"]
+reason = "Loopback k6 benchmark script changes must pass script lint and E2E/server smoke validation"
+
+[[external_rules]]
+id = "release-channel-policy"
+patterns = ["arch/release-channel-vectors.json", "scripts/ci/release_policy.py"]
+seed_packages = ["xtask"]
+flags = ["workflow_lint", "release_dry_run"]
+reason = "Shared SemVer release-channel contract vectors and Python classifier drive xtask and release workflows"
 
 [[external_rules]]
 id = "fuzz-workspace"
@@ -195,6 +217,7 @@ patterns = [
   "xtask/src/verify_package.rs",
   "xtask/src/release_check.rs",
   "xtask/src/trust_verify.rs",
+  "xtask/src/sbom.rs",
 ]
 seed_packages = ["xtask"]
 flags = ["release_dry_run", "plugins"]
