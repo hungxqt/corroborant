@@ -53,12 +53,26 @@ Migrations are strictly forward-only (`0001_p0.sql` through `0006_p5_hardening.s
 
 ### PostgreSQL
 
-1. Back up the database using a dedicated `BYPASSRLS` backup role (or superuser), because
-   `FORCE ROW LEVEL SECURITY` intentionally blocks table-owner `corro_migrator` dumps:
-   `pg_dump -U <backup-role> --format=custom corro -f corro.dump`, and verify restore in a
-   staging instance (`pg_restore --role=corro_migrator -d <staging-db> corro.dump`).
-2. Apply pending migrations using `corro_migrator` inside its advisory-locked transaction.
-3. Verify `corro_migrations` checksums and restart `corro-server` on `corro_app`.
+1. Provision a dedicated least-privilege non-superuser `corro_backup` role once:
+   ```sql
+   CREATE ROLE corro_backup LOGIN PASSWORD '<strong-password>'
+     NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+   GRANT CONNECT ON DATABASE corro TO corro_backup;
+   GRANT USAGE ON SCHEMA public TO corro_backup;
+   GRANT SELECT ON ALL TABLES IN SCHEMA public TO corro_backup;
+   ALTER DEFAULT PRIVILEGES FOR ROLE corro_migrator IN SCHEMA public
+     GRANT SELECT ON TABLES TO corro_backup;
+   ```
+   `FORCE ROW LEVEL SECURITY` intentionally blocks table-owner `corro_migrator` dumps;
+   `corro_backup` has `BYPASSRLS` with `SELECT`-only access (verified `INSERT`/`DELETE`
+   denied with SQLSTATE `42501`).
+2. Back up with `pg_dump -U corro_backup --format=custom corro -f corro.dump`, and verify
+   restore in a clean staging database (`pg_restore --no-owner --role=corro_migrator -d <staging-db> corro.dump`).
+   Re-apply `GRANT` statements on the restored database for `corro_backup` and `corro_app`.
+3. Apply pending migrations using `corro_migrator` inside its advisory-locked transaction
+   (idempotent when already up to date).
+4. Verify `corro_migrations` checksums, audit/evidence chain statuses, blob digests, holds,
+   jobs, and cross-tenant RLS (`corro_app`), then restart `corro-server` on `corro_app`.
    An unmigrated schema refuses startup until `corro_migrator` completes.
 
 ## 3. Backup, Restore, and Custody Verification
@@ -69,9 +83,10 @@ Migrations are strictly forward-only (`0001_p0.sql` through `0006_p5_hardening.s
    ```
 2. Back up:
    - SQLite: close writers, copy `corro.db` (or run SQLite online backup) plus `keys/`.
-   - PostgreSQL: run `pg_dump -U <backup-role> --format=custom` using a dedicated
-     `BYPASSRLS` backup role or superuser (`FORCE ROW LEVEL SECURITY` intentionally blocks
-     `corro_migrator` dumps) and store off-host with access controls.
+   - PostgreSQL: run `pg_dump -U corro_backup --format=custom` using the dedicated
+     non-superuser `BYPASSRLS` `SELECT`-only `corro_backup` role provisioned in §2
+     (`FORCE ROW LEVEL SECURITY` intentionally blocks `corro_migrator` dumps) and store
+     off-host with access controls.
    - Store detached anchor files outside the host running `corro`.
 3. After restoring to a clean directory or database, ensure restored key files retain
    strict owner-only permissions (`0700` directory / `0600` file on Unix, current-user-only

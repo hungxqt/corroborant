@@ -49,11 +49,16 @@ Every change to `trusted-keys.json` appends a new entry to `lists`:
    `release/plugins/corro-engine-sca/manifest.sig` and
    `release/plugins/corro-engine-static/manifest.sig`.
 
-2. **Verify and preflight**:
+2. **Verify and preflight** (see [ADR 0009](../docs/decisions/0009-release-channel-and-signing-policy.md)):
    ```sh
    cargo xtask trust-verify --trusted-keys release/trusted-keys.json --plugins-dir release/plugins
-   cargo xtask release-check --tag v0.1.0
+   cargo xtask release-check --tag v0.1.0-rc.1 --verify-crypto
+   cargo xtask release-check --tag v0.1.0 --verify-crypto
    ```
+   Both `rc` and `stable` channels fail closed until `release/trusted-keys.json` contains a
+   valid non-empty hardware-token chain, both plugins carry offline `manifest.sig`, and any
+   distributed retention policy carries an offline signature. Ephemeral `--dev-key` preview
+   signing is allowed strictly for `alpha` and `beta` pre-releases.
 
 3. **Default retention policy**:
    ```sh

@@ -22,6 +22,7 @@ flowchart TD
     CLP["clippy (selective)"]
     TST["test (3 OS matrix)"]
     PG["postgres (PG16 RLS)"]
+    E2E["browser-e2e (Playwright)"]
     MSRV["msrv (1.98.0)"]
     SC["supply-chain"]
     PLG["plugins-and-dogfood"]
@@ -29,9 +30,9 @@ flowchart TD
     REQ["ci-required<br/>(fail-closed)"]
 
     D --> DOC & WF & FMT & CHK & WEB & CLP & MSRV & SC & PLG
-    D --> TST & PG & DRY
-    WEB -.->|"web-dist artifact"| TST & PG & DRY
-    D & DCO & DOC & WF & FMT & CHK & WEB & CLP & TST & PG & MSRV & SC & PLG & DRY --> REQ
+    D --> TST & PG & E2E & DRY
+    WEB -.->|"web-dist artifact"| TST & PG & E2E & DRY
+    D & DCO & DOC & WF & FMT & CHK & WEB & CLP & TST & PG & E2E & MSRV & SC & PLG & DRY --> REQ
 ```
 
 ### Workflows
@@ -68,7 +69,10 @@ Non-Cargo relationships are declared in one schema-checked file:
 | `crates/corro-engine-sca/tests/fixtures/**` | `corro-engine-sca`, `corro-plugin-host` | `clippy`, `test` (3 OS), `msrv`, `plugins-and-dogfood` |
 | `crates/corro-export/schemas/**`, `tests/golden/**` | `corro-export` → closure | `checks` (`schemas`), `clippy`, `test` (3 OS), `msrv`, `plugins-and-dogfood` |
 | `crates/*/migrations/**` | `corro-store-conformance` → `corro-store-sqlite`, `corro-store-postgres`, consumers | `checks` (`migrations-frozen`), `clippy`, `test` (3 OS), `postgres`, `msrv` |
-| `web/**` | `corro-server` (because `p1_routes.rs` asserts `web/dist/index.html`) | `web`, `clippy`, `test` (3 OS), `postgres`, `msrv` |
+| `web/**` | `corro-server` (because `p1_routes.rs` asserts `web/dist/index.html`) | `web`, `browser-e2e`, `clippy`, `test` (3 OS), `postgres`, `msrv` |
+| `scripts/e2e/**`, `web/e2e/**` | `corro-server` | `web`, `browser-e2e`, `postgres`, `workflow-lint` |
+| `scripts/bench/**` | none | `workflow-lint` (`node --check`), `browser-e2e` |
+| `arch/release-channel-vectors.json`, `scripts/ci/release_policy.py` | `xtask` | `workflow-lint`, `release-dry-run`, `clippy`, `test` (`-p xtask`) |
 | `LICENSE`, `LICENSE-MIT`, `NOTICE`, `TRADEMARKS.md`, `release/**` | none | `docs-checks`, `plugins-and-dogfood`, `release-dry-run` |
 | `xtask/src/{dist,plugins,package,verify_package,release_check,trust_verify}.rs` | `xtask` | `fmt`, `checks`, `clippy`, `test` (`-p xtask`), `msrv`, `plugins-and-dogfood`, `release-dry-run` |
 | `xtask/src/{layering,config_keys,migrations,sources,schemas,traceability,ci_changes,main,lib}.rs` | `xtask` | `fmt`, all 5 `xtask` checks, `clippy`, `test` (`-p xtask`), `msrv` |
@@ -186,17 +190,24 @@ Pipeline order:
 2. `build-web`, `build-plugin` (chooses offline vs preview signing **before** compiling),
    `build-musl-primary`, `build-musl-rebuild`, and `build-host` execute in parallel.
 3. `verify-repro` compares primary vs independent rebuild binary SHA-256 digests (`diff -u`).
-4. `sbom` generates CycloneDX (`cargo cyclonedx` + `corro sbom export`) and SPDX SBOMs.
+4. `sbom` runs `cargo xtask sbom-bundle` (deterministic workspace CycloneDX 1.7 + SPDX 2.3 covering
+   all 3 binaries, both WASM plugins, resolved Rust runtime crates, and `web/` non-dev npm runtime
+   deps) alongside `cargo cyclonedx` and `corro sbom export`.
 5. `package` builds deterministic archives (`--source-date-epoch`), emits `release-manifest.json`
    (`corro.release-manifest/v1`), and writes `SHA256SUMS` covering archives, standalone SBOMs, and
    `release-manifest.json` (no self-referential cycle).
-6. `verify-packages` extracts and smoke-tests archives outside the workspace on 4 native runners
-   using a path containing spaces and a read-only install root.
+6. `verify-packages` validates ELF/Mach-O/PE architecture headers, signatures, SBOMs, and `web/index.html`
+   across all 5 targets (`--static-only` on `x86_64-apple-darwin` where no Intel macOS runner exists;
+   full Unicode + space read-only smoke test on the 4 native runners covering `corro`, `corro-server`,
+   and `corro-agent` incl. `verify-update`).
 7. `provenance` attests SLSA v1 provenance over archives, standalone SBOMs, `release-manifest.json`,
    and `SHA256SUMS`.
 8. `sign-and-publish` (`environment: release-signing`) signs and verifies every payload with
-   keyless Sigstore/cosign, then runs `scripts/ci/publish_release.py` (`draft` → upload → download
-   SHA-256 verify → publish; never uses `--clobber`).
+   keyless Sigstore/cosign, then runs `scripts/ci/publish_release.py` (enforces ADR 0009 channel
+   policy via `release_policy.py`, verifies remote tag exists and matches SHA, handles GitHub's
+   draft-lookup 404 via `GET /releases`, safely reuses verified remote `.sigstore.json` bundles,
+   re-verifies every remote asset's size and SHA-256 post-upload before `--draft=false`, and never
+   uses `--clobber`).
 
 ### Archive Layout
 
@@ -221,13 +232,17 @@ corroborant-<version>-<target>/
 
 ```sh
 cargo xtask build-plugins --dev-key
-cargo build --locked -p corro -p corro-server -p corro-agent
+cargo build --locked -p corro --bin corro
+cargo build --locked -p corro-server --bin corro-server
+cargo build --locked -p corro-agent --bin corro-agent
+cargo xtask sbom-bundle --out <sbom-dir>
 cargo xtask package \
   --version <ver> --target <target> --bin-dir target/debug \
   --plugins-dir target/plugins --trusted-keys target/dev-keys/trusted-keys.json \
   --web-dist web/dist --sbom-dir <sbom-dir> --source-date-epoch <epoch> --out <out-dir>
 cargo xtask release-manifest --dist-dir <out-dir> --version <ver> --commit <sha>
 cargo xtask verify-package --dist-dir <out-dir> --archive corroborant-<ver>-<target>.tar.gz --work-dir "<tmp>/corro verify"
+cargo xtask verify-package --dist-dir <out-dir> --archive corroborant-<ver>-<target>.tar.gz --work-dir "<tmp>/corro static" --static-only
 python3 scripts/ci/publish_release.py --tag v<ver> --dist-dir <out-dir> --dry-run
 ```
 

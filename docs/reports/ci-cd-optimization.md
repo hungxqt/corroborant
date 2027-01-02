@@ -154,3 +154,19 @@ After fixing leading-dot stripping (`_normalize_repo_path`) and seeding `corro-s
 6. **Pre-release `v0.1.0-alpha.2` archives** use ephemeral preview plugin signing keys and include
    all three binaries (`corro`, `corro-server`, `corro-agent`); final release-profile archive sizes
    should be read directly from the published release assets.
+
+## 6. Post-Push Verified Hosted Results (`v0.1.0-alpha.2`, 2027-01-02)
+
+Appended after `v0.1.0-alpha.2` (`42e527c44e8e615d4f8f61020b25e0aeca66ed16`) completed on GitHub
+Actions; historical pre-push rows above are preserved unchanged.
+
+| Run ID | Workflow | Ref / SHA | Result | Total Runner-s | Runner-min | Notes |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| `53272569584` | `ci` (selective) | `093bed8` | success | — | — | Empty `test_os_matrix` skipped cleanly on selective run |
+| `53276990268` | `ci` (Full CI) | `42e527c` | success | 1,626 | 27.1 | `16/16` jobs green (`detect-changes` 19s, `fmt` 18s, `msrv` 43s, `web` 14s, `docs-checks` 5s, `workflow-lint` 15s, `clippy` 55s, `checks` 37s, `plugins-and-dogfood` 184s, `supply-chain` 23s, `postgres` 122s, `test (windows-2025)` 353s, `release-dry-run` 255s, `test (ubuntu-24.04)` 180s, `test (macos-15)` 298s, `ci-required` 6s; `dco` skipped on push) |
+| `53273670304` | `release` (`v0.1.0-alpha.2`) | `093bed8` | failure | — | — | Caught missing `tokio/signal` feature in standalone `corro-agent` dist build (fixed in `42e527c`) |
+| `53277751643` | `release` (`v0.1.0-alpha.2`) | `42e527c` | success | 6,771 | 112.9 | `20/20` jobs green; 5 distribution archives (`17.9`–`21.5 MB`), parallel musl reproducibility passed, 4/5 targets runtime-verified, SBOMs + SLSA v1 provenance + cosign + GitHub Release published (`20` assets, preview ephemeral key) |
+
+> Post-`alpha.2` RC-prep local replay (`scripts/ci/replay_history.py --limit 25`, adding
+> `browser_e2e` job estimate `150s`): `19` selective, `6` full, `3` docs-only;
+> `est_full_runner_min=897.5`, `est_selective_runner_min=568.6` (`36.6%` estimated savings).
