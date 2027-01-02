@@ -131,6 +131,38 @@ fn labelled_corpus_covers_all_ten_kinds_and_never_fabricates_empty_precision() {
     let ids: std::collections::BTreeSet<&str> =
         corpus.cases.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids.len(), corpus.cases.len());
+
+    // Emit deterministic per-claim-kind JSON report (synthetic fixture mechanics only;
+    // live LLM evaluation is NOT_RUN).
+    let per_kind: BTreeMap<String, serde_json::Value> = report
+        .iter()
+        .map(|(kind, m)| {
+            (
+                kind.clone(),
+                serde_json::json!({
+                    "tp": m.tp,
+                    "fp": m.fp,
+                    "sample_size": m.sample_size,
+                    "unsupported": m.unsupported,
+                    "insufficient_sample": m.insufficient_sample,
+                    "precision_bps": m.precision_bps,
+                }),
+            )
+        })
+        .collect();
+    let json_report = serde_json::json!({
+        "schema": "corro.claim-corpus-report/v1",
+        "mode": "synthetic-fixture-mechanics",
+        "live_llm_evaluation": "NOT_RUN",
+        "min_sufficient_samples": MIN_SUFFICIENT_SAMPLES,
+        "confidence_bars": {
+            "standard_bps": bars.standard_bps,
+            "proof_bps": bars.proof_bps,
+            "deterministic_bps": bars.deterministic_bps,
+        },
+        "kinds": per_kind,
+    });
+    println!("CLAIM_CORPUS_REPORT_JSON={json_report}");
 }
 
 #[tokio::test]
