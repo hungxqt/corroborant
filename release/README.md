@@ -71,7 +71,8 @@ Every change to `trusted-keys.json` appends a new entry to `lists`:
 
 Release binaries, archives, and `SHA256SUMS` are signed keyless with Sigstore/cosign using the
 OIDC identity of `.github/workflows/release.yml` in the approval-gated `release-signing`
-environment. Verification command:
+environment. Use `@refs/tags/<tag>` for tag-triggered releases or `@refs/heads/main` for
+`workflow_run` auto-releases triggered after Full CI on `main`. Verification command:
 
 ```sh
 cosign verify-blob \

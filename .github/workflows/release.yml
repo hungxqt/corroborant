@@ -4,12 +4,16 @@ on:
   push:
     tags:
       - "v*"
+  workflow_run:
+    workflows: ["ci"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -19,8 +23,49 @@ env:
   TOOLCHAIN: "1.101.0"
 
 jobs:
+  resolve-release:
+    name: resolve-release
+    if: >-
+      github.event_name == 'push'
+      || (github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.head_branch == 'main'
+        && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      create_tag: ${{ steps.resolve.outputs.create_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - id: resolve
+        name: Resolve release tag and eligibility (fail-closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/resolve_release.py resolve \
+            --event "$EVENT_NAME" \
+            --repo "$REPO" \
+            --ref-name "$REF_NAME" \
+            --sha "$SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
   preflight:
     name: preflight
+    needs: [resolve-release]
+    if: needs.resolve-release.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -29,12 +74,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
           fetch-depth: 0
       - name: Verify SemVer tag, Cargo.toml match, branch ancestry, and Full CI on exact SHA
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          SHA: ${{ needs.resolve-release.outputs.sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -51,7 +97,7 @@ jobs:
           tools: cargo-deny@0.22.3,cargo-audit@0.23.0
       - name: Run release-check and governance validations
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
         run: |
           set -euo pipefail
           cargo xtask release-check --tag "$TAG"
@@ -65,11 +111,13 @@ jobs:
 
   build-web:
     name: build-web
-    needs: [preflight]
+    needs: [resolve-release, preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - name: Build read-only Web UI assets
         working-directory: web
         run: |
@@ -86,11 +134,13 @@ jobs:
 
   build-plugin:
     name: build-plugin
-    needs: [preflight]
+    needs: [resolve-release, preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ env.TOOLCHAIN }}
@@ -100,7 +150,7 @@ jobs:
           tools: wasm-tools@1.264.0
       - name: Build and verify both plugin bundles once (mode selected before compiling)
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
         run: |
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
@@ -158,7 +208,7 @@ jobs:
 
   build-musl-primary:
     name: build-musl-primary (${{ matrix.target }})
-    needs: [preflight]
+    needs: [resolve-release, preflight]
     strategy:
       fail-fast: true
       matrix:
@@ -171,6 +221,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - name: Install musl build prerequisites
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - uses: ./.github/actions/setup-rust
@@ -203,7 +255,7 @@ jobs:
 
   build-musl-rebuild:
     name: build-musl-rebuild (${{ matrix.target }})
-    needs: [preflight]
+    needs: [resolve-release, preflight]
     strategy:
       fail-fast: true
       matrix:
@@ -216,6 +268,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - name: Install musl build prerequisites
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - uses: ./.github/actions/setup-rust
@@ -270,7 +324,7 @@ jobs:
 
   build-host:
     name: build-host (${{ matrix.target }})
-    needs: [preflight]
+    needs: [resolve-release, preflight]
     strategy:
       fail-fast: false
       matrix:
@@ -288,6 +342,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ env.TOOLCHAIN }}
@@ -315,11 +371,13 @@ jobs:
 
   sbom:
     name: sbom
-    needs: [build-musl-primary, build-plugin]
+    needs: [resolve-release, build-musl-primary, build-plugin]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ env.TOOLCHAIN }}
@@ -379,11 +437,13 @@ jobs:
 
   package:
     name: package
-    needs: [build-musl-primary, build-host, build-plugin, build-web, sbom]
+    needs: [resolve-release, build-musl-primary, build-host, build-plugin, build-web, sbom]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ env.TOOLCHAIN }}
@@ -394,8 +454,8 @@ jobs:
           path: artifacts
       - name: Assemble deterministic archives, release-manifest.json, and SHA256SUMS
         env:
-          TAG: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          SHA: ${{ needs.resolve-release.outputs.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -423,7 +483,7 @@ jobs:
 
   verify-packages:
     name: verify-packages (${{ matrix.target }})
-    needs: [package]
+    needs: [resolve-release, package]
     strategy:
       fail-fast: true
       matrix:
@@ -452,6 +512,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: ${{ env.TOOLCHAIN }}
@@ -465,7 +527,7 @@ jobs:
       - name: Extract and verify packaged archive out-of-workspace
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
           TARGET: ${{ matrix.target }}
           EXT: ${{ matrix.ext }}
           MODE: ${{ matrix.mode }}
@@ -513,7 +575,7 @@ jobs:
 
   sign-and-publish:
     name: sign-and-publish
-    needs: [verify-repro, verify-packages, provenance]
+    needs: [resolve-release, verify-repro, verify-packages, provenance]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Decision 0002: keyless cosign signing runs in an approval-gated environment.
@@ -523,6 +585,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist-${{ github.run_id }}
@@ -544,12 +608,25 @@ jobs:
               --certificate-oidc-issuer "${ISSUER}" \
               "${file}"
           done
+      - name: Ensure annotated tag exists (workflow_run auto-release only)
+        if: needs.resolve-release.outputs.create_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          SHA: ${{ needs.resolve-release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/resolve_release.py ensure-tag \
+            --repo "$GH_REPO" \
+            --tag "$TAG" \
+            --expected-sha "$SHA"
       - name: Publish GitHub Release safely (draft -> upload -> verify -> publish)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+          SHA: ${{ needs.resolve-release.outputs.sha }}
           COSIGN_CERT_IDENTITY: "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}"
           COSIGN_CERT_ISSUER: "https://token.actions.githubusercontent.com"
         run: |

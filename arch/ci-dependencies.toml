@@ -203,6 +203,7 @@ patterns = [
   ".github/workflows/release.yml",
   "scripts/ci/publish_release.py",
   "scripts/ci/verify_release_ci.py",
+  "scripts/ci/resolve_release.py",
 ]
 seed_packages = []
 flags = ["workflow_lint", "release_dry_run"]
