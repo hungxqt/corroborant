@@ -782,11 +782,7 @@ where
                 }))
                 .map_err(|e| e.to_string())?;
                 dedup_to_finding_id.insert(dedup_key.clone(), finding_id.clone());
-                finding_upserts.push(FindingUpsert {
-                    id: finding_id,
-                    dedup_key,
-                    kind: "dependency".to_owned(),
-                });
+                finding_upserts.push(FindingUpsert::dependency(finding_id, dedup_key));
                 advisory_findings.push(AdvisoryFinding {
                     component: purl,
                     matched,

@@ -11,11 +11,13 @@ mod bindings;
 pub mod registry;
 mod run;
 mod sandbox;
+mod static_run;
 pub mod trust;
 mod wasi;
 
 pub use run::{AcquiredInput, Analyzer, RAW_OUTPUT_SCHEMA, RunError, ScaOutput};
 pub use sandbox::{LimitKind, Sandbox, WasmSandboxProbe};
+pub use static_run::{STATIC_RAW_OUTPUT_SCHEMA, StaticAnalyzer, StaticRunOutput};
 
 /// Resource limits applied to every analyzer run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

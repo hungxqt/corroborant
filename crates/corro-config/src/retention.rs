@@ -54,15 +54,35 @@ pub struct Shortening {
     pub floor: CanonDuration,
 }
 
+/// Extra P1.10 retention keys governed by [`RetentionClass::RawOutput`] signed policies.
+pub const EXTRA_CONFIGURABLE: [(&str, u32); 3] = [
+    ("tool_log", 30),
+    ("raw_output_server", 90),
+    ("tool_log_server", 90),
+];
+
+/// Returns the default floor for a P1.10 retention key.
+pub const fn extra_floor(key: &str) -> Option<CanonDuration> {
+    match key.as_bytes() {
+        b"tool_log" => Some(CanonDuration::from_days(30)),
+        b"raw_output_server" | b"tool_log_server" => Some(CanonDuration::from_days(90)),
+        _ => None,
+    }
+}
+
 /// Retention as configured, before shortenings are approved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RetentionSettings {
     configured: BTreeMap<RetentionClass, CanonDuration>,
+    extra: BTreeMap<&'static str, CanonDuration>,
 }
 
 impl RetentionSettings {
-    pub(crate) fn from_raw(configured: BTreeMap<RetentionClass, CanonDuration>) -> Self {
-        Self { configured }
+    pub(crate) fn from_raw_with_extra(
+        configured: BTreeMap<RetentionClass, CanonDuration>,
+        extra: BTreeMap<&'static str, CanonDuration>,
+    ) -> Self {
+        Self { configured, extra }
     }
 
     /// The duration written in the file for `class`, if any.
@@ -70,9 +90,35 @@ impl RetentionSettings {
         self.configured.get(&class).copied()
     }
 
-    /// Every configured duration below its floor, in class order.
+    /// The duration written in the file for a P1.10 key (`tool_log`, `raw_output_server`, `tool_log_server`).
+    pub fn configured_extra(&self, key: &str) -> Option<CanonDuration> {
+        self.extra.get(key).copied()
+    }
+
+    fn extra_shortenings(&self) -> Vec<(&'static str, Shortening)> {
+        self.extra
+            .iter()
+            .filter_map(|(name, configured)| {
+                extra_floor(name)
+                    .filter(|floor| configured.seconds() < floor.seconds())
+                    .map(|floor| {
+                        (
+                            *name,
+                            Shortening {
+                                class: RetentionClass::RawOutput,
+                                configured: *configured,
+                                floor,
+                            },
+                        )
+                    })
+            })
+            .collect()
+    }
+
+    /// Every configured duration below its floor, in class order (including P1.10 keys).
     pub fn shortenings(&self) -> Vec<Shortening> {
-        self.configured
+        let mut out: Vec<Shortening> = self
+            .configured
             .iter()
             .filter_map(|(class, configured)| {
                 floor(*class)
@@ -83,7 +129,9 @@ impl RetentionSettings {
                         floor,
                     })
             })
-            .collect()
+            .collect();
+        out.extend(self.extra_shortenings().into_iter().map(|(_, s)| s));
+        out
     }
 
     /// The durations in force, once every shortening is allowed by `policy_allows`, which
@@ -93,16 +141,37 @@ impl RetentionSettings {
         &self,
         policy_allows: impl Fn(&Shortening) -> bool,
     ) -> Result<Retention, ConfigError> {
-        if let Some(refused) = self.shortenings().into_iter().find(|s| !policy_allows(s)) {
-            return Err(ConfigError::RetentionBelowFloor {
-                key: key(refused.class).unwrap_or("?"),
-                class: refused.class,
-                configured: refused.configured,
-                floor: refused.floor,
-            });
+        for (class_shortening_key, s) in self
+            .configured
+            .iter()
+            .filter_map(|(class, configured)| {
+                floor(*class)
+                    .filter(|floor| configured.seconds() < floor.seconds())
+                    .map(|floor| {
+                        (
+                            key(*class).unwrap_or("?"),
+                            Shortening {
+                                class: *class,
+                                configured: *configured,
+                                floor,
+                            },
+                        )
+                    })
+            })
+            .chain(self.extra_shortenings())
+        {
+            if !policy_allows(&s) {
+                return Err(ConfigError::RetentionBelowFloor {
+                    key: class_shortening_key,
+                    class: s.class,
+                    configured: s.configured,
+                    floor: s.floor,
+                });
+            }
         }
         Ok(Retention {
             configured: self.configured.clone(),
+            extra: self.extra.clone(),
         })
     }
 }
@@ -111,6 +180,7 @@ impl RetentionSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retention {
     configured: BTreeMap<RetentionClass, CanonDuration>,
+    extra: BTreeMap<&'static str, CanonDuration>,
 }
 
 impl Retention {
@@ -121,6 +191,30 @@ impl Retention {
             .copied()
             .or_else(|| floor(class))
     }
+
+    /// Effective local tool log retention (default floor `P30D`).
+    pub fn tool_log(&self) -> CanonDuration {
+        self.extra
+            .get("tool_log")
+            .copied()
+            .unwrap_or(CanonDuration::from_days(30))
+    }
+
+    /// Effective server raw scan output retention (default floor `P90D`).
+    pub fn raw_output_server(&self) -> CanonDuration {
+        self.extra
+            .get("raw_output_server")
+            .copied()
+            .unwrap_or(CanonDuration::from_days(90))
+    }
+
+    /// Effective server tool log retention (default floor `P90D`).
+    pub fn tool_log_server(&self) -> CanonDuration {
+        self.extra
+            .get("tool_log_server")
+            .copied()
+            .unwrap_or(CanonDuration::from_days(90))
+    }
 }
 
 #[cfg(test)]
@@ -128,11 +222,12 @@ mod tests {
     use super::*;
 
     fn settings(entries: &[(RetentionClass, u32)]) -> RetentionSettings {
-        RetentionSettings::from_raw(
+        RetentionSettings::from_raw_with_extra(
             entries
                 .iter()
                 .map(|(class, days)| (*class, CanonDuration::from_days(*days)))
                 .collect(),
+            BTreeMap::new(),
         )
     }
 

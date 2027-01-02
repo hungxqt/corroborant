@@ -1,12 +1,33 @@
 [package]
 name = "corro-agent"
-description = "Reserved binary for the Corroborant runtime agent."
+description = "Defensive fleet runtime agent for Corroborant (mTLS gRPC, signed telemetry and canary rollout verification)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+clap.workspace = true
+corro-kernel.workspace = true
+corro-model.workspace = true
+ed25519-dalek.workspace = true
+prost.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs"] }
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

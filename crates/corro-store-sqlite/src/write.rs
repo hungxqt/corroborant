@@ -2,11 +2,11 @@
 
 use corro_model::{
     AuditDraft, AuditLink, BoundaryId, EngagementId, EngagementStatus, EvidenceLink, FindingId,
-    JobId, ScanRunId, SyncRunId, sha256,
+    JobId, PrincipalId, ScanRunId, SyncRunId, TriageStatus, UtcTimestamp, sha256,
 };
 use corro_store::{
-    AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, ScanStatus, StoreError,
-    StoreResult, SyncRunRecord, SyncStatus, Write,
+    AdvisoryRevisionRecord, AdvisorySourceKind, BlobWrite, ChainHead, FindingCommentRecord,
+    FindingRetestRecord, ScanStatus, StoreError, StoreResult, SyncRunRecord, SyncStatus, Write,
 };
 use serde_json::json;
 use sqlx::sqlite::SqliteConnection;
@@ -199,8 +199,8 @@ pub(crate) async fn apply(
         }
         Write::PutRoleBinding(binding) => {
             sqlx::query(
-                "INSERT OR IGNORE INTO role_binding (boundary_id, principal_id, role) \
-                 VALUES (?, ?, ?)",
+                "INSERT INTO role_binding (boundary_id, principal_id, role) \
+                 VALUES (?, ?, ?) ON CONFLICT (boundary_id, principal_id, role) DO NOTHING",
             )
             .bind(b)
             .bind(binding.principal.as_str())
@@ -391,8 +391,9 @@ pub(crate) async fn apply(
                 )));
             }
             sqlx::query(
-                "INSERT OR IGNORE INTO evidence_checkpoint (boundary_id, engagement_id, seq, \
-                 link_hash, signer_fp, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO evidence_checkpoint (boundary_id, engagement_id, seq, \
+                 link_hash, signer_fp, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (boundary_id, engagement_id, seq) DO NOTHING",
             )
             .bind(b)
             .bind(checkpoint.engagement.as_str())
@@ -523,8 +524,8 @@ pub(crate) async fn apply(
             }
             for edge in edges {
                 sqlx::query(
-                    "INSERT OR IGNORE INTO component_edge (boundary_id, scan_run_id, parent, child) \
-                     VALUES (?, ?, ?, ?)",
+                    "INSERT INTO component_edge (boundary_id, scan_run_id, parent, child) \
+                     VALUES (?, ?, ?, ?) ON CONFLICT (boundary_id, scan_run_id, parent, child) DO NOTHING",
                 )
                 .bind(b)
                 .bind(scan_run.as_str())
@@ -538,8 +539,9 @@ pub(crate) async fn apply(
         Write::PutCoverage { scan_run, entries } => {
             for entry in entries {
                 sqlx::query(
-                    "INSERT OR IGNORE INTO coverage_entry (boundary_id, scan_run_id, dimension, \
-                     subject, reason, status) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO coverage_entry (boundary_id, scan_run_id, dimension, \
+                     subject, reason, status) VALUES (?, ?, ?, ?, ?, ?) \
+                     ON CONFLICT (boundary_id, scan_run_id, dimension, subject, reason) DO NOTHING",
                 )
                 .bind(b)
                 .bind(scan_run.as_str())
@@ -586,11 +588,17 @@ pub(crate) async fn apply(
                         finding.id
                     )));
                 }
+                // INV-37: rescan updates only last_seen_run and priority_score, preserving
+                // stable id, triage/remediation status, reopen_count, assignee, confirmation
+                // fields, and optimistic-concurrency version!
                 let done = sqlx::query(
                     "INSERT INTO finding (boundary_id, id, engagement_id, dedup_key, kind, status, \
-                     first_seen_run, last_seen_run, version) VALUES (?, ?, ?, ?, ?, 'new', ?, ?, 1) \
+                     first_seen_run, last_seen_run, version, class, remediation_status, \
+                     reopen_count, proposed_by, proposed_by_machine, priority_score) \
+                     VALUES (?, ?, ?, ?, ?, 'new', ?, ?, 1, ?, 'open', 0, ?, ?, ?) \
                      ON CONFLICT (boundary_id, id) DO UPDATE SET \
-                     last_seen_run = excluded.last_seen_run, version = finding.version + 1 \
+                     last_seen_run = excluded.last_seen_run, \
+                     priority_score = excluded.priority_score \
                      WHERE finding.engagement_id = excluded.engagement_id \
                      AND finding.dedup_key = excluded.dedup_key",
                 )
@@ -601,6 +609,10 @@ pub(crate) async fn apply(
                 .bind(finding.kind.as_str())
                 .bind(scan_run.as_str())
                 .bind(scan_run.as_str())
+                .bind(finding.class.as_str())
+                .bind(finding.proposed_by.as_ref().map(PrincipalId::as_str))
+                .bind(i64::from(finding.proposed_by_machine))
+                .bind(i64::from(finding.priority_score.clamp(1, 100)))
                 .execute(&mut *conn)
                 .await
                 .map_err(|error| match db_error(error) {
@@ -891,10 +903,400 @@ pub(crate) async fn apply(
                 unit.purged = true;
             }
         }
+        Write::TransitionFindingTriage {
+            finding,
+            expected_version,
+            status,
+            reopen_count,
+            confirmed_by,
+            confirmed_confidence_bps,
+            actor,
+            event_kind,
+            detail_jcs,
+            at,
+        } => {
+            require_jcs("finding history detail", &detail_jcs)?;
+            let current = read::finding_in(&mut *conn, boundary, &finding)
+                .await?
+                .ok_or_else(|| StoreError::NotFound(format!("finding {finding}")))?;
+            if current.version != expected_version {
+                return Err(StoreError::version_conflict(
+                    format!("finding {finding}"),
+                    Some(expected_version),
+                    Some(current.version),
+                ));
+            }
+            let done = sqlx::query(
+                "UPDATE finding SET status = ?, reopen_count = ?, confirmed_by = ?, \
+                 confirmed_confidence_bps = ?, version = version + 1, updated_at = ? \
+                 WHERE boundary_id = ? AND id = ? AND version = ?",
+            )
+            .bind(status.as_str())
+            .bind(i64::from(reopen_count))
+            .bind(confirmed_by.as_ref().map(PrincipalId::as_str))
+            .bind(confirmed_confidence_bps.map(i64::from))
+            .bind(at.to_string())
+            .bind(b)
+            .bind(finding.as_str())
+            .bind(int(expected_version)?)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                return Err(StoreError::version_conflict(
+                    format!("finding {finding}"),
+                    Some(expected_version),
+                    None,
+                ));
+            }
+            append_finding_history(
+                conn,
+                b,
+                &finding,
+                expected_version + 1,
+                &actor,
+                &event_kind,
+                Some(&current.status),
+                Some(status.as_str()),
+                &detail_jcs,
+                at,
+            )
+            .await?;
+        }
+        Write::SetFindingRemediation {
+            finding,
+            expected_version,
+            remediation_status,
+            actor,
+            detail_jcs,
+            at,
+        } => {
+            require_jcs("finding history detail", &detail_jcs)?;
+            let current = read::finding_in(&mut *conn, boundary, &finding)
+                .await?
+                .ok_or_else(|| StoreError::NotFound(format!("finding {finding}")))?;
+            if current.version != expected_version {
+                return Err(StoreError::version_conflict(
+                    format!("finding {finding}"),
+                    Some(expected_version),
+                    Some(current.version),
+                ));
+            }
+            let done = sqlx::query(
+                "UPDATE finding SET remediation_status = ?, version = version + 1, updated_at = ? \
+                 WHERE boundary_id = ? AND id = ? AND version = ?",
+            )
+            .bind(remediation_status.as_str())
+            .bind(at.to_string())
+            .bind(b)
+            .bind(finding.as_str())
+            .bind(int(expected_version)?)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                return Err(StoreError::version_conflict(
+                    format!("finding {finding}"),
+                    Some(expected_version),
+                    None,
+                ));
+            }
+            append_finding_history(
+                conn,
+                b,
+                &finding,
+                expected_version + 1,
+                &actor,
+                "remediation.set",
+                Some(current.remediation_status.as_str()),
+                Some(remediation_status.as_str()),
+                &detail_jcs,
+                at,
+            )
+            .await?;
+        }
+        Write::AssignFinding {
+            finding,
+            expected_version,
+            assignee,
+            actor,
+            at,
+        } => {
+            let current = read::finding_in(&mut *conn, boundary, &finding)
+                .await?
+                .ok_or_else(|| StoreError::NotFound(format!("finding {finding}")))?;
+            if current.version != expected_version {
+                return Err(StoreError::version_conflict(
+                    format!("finding {finding}"),
+                    Some(expected_version),
+                    Some(current.version),
+                ));
+            }
+            let done = sqlx::query(
+                "UPDATE finding SET assignee_id = ?, version = version + 1, updated_at = ? \
+                 WHERE boundary_id = ? AND id = ? AND version = ?",
+            )
+            .bind(assignee.as_ref().map(PrincipalId::as_str))
+            .bind(at.to_string())
+            .bind(b)
+            .bind(finding.as_str())
+            .bind(int(expected_version)?)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                return Err(StoreError::version_conflict(
+                    format!("finding {finding}"),
+                    Some(expected_version),
+                    None,
+                ));
+            }
+            let next_seq = next_finding_assignment_seq(conn, b, &finding).await?;
+            sqlx::query(
+                "INSERT INTO finding_assignment (boundary_id, finding_id, seq, assignee_id, \
+                 assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(finding.as_str())
+            .bind(int(next_seq)?)
+            .bind(assignee.as_ref().map(PrincipalId::as_str))
+            .bind(actor.as_str())
+            .bind(at.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            let detail = canonical_text(&json!({
+                "assignee": assignee.as_ref().map(PrincipalId::as_str),
+            }))?;
+            append_finding_history(
+                conn,
+                b,
+                &finding,
+                expected_version + 1,
+                &actor,
+                "finding.assign",
+                current.assignee.as_ref().map(PrincipalId::as_str),
+                assignee.as_ref().map(PrincipalId::as_str),
+                &detail,
+                at,
+            )
+            .await?;
+        }
+        Write::AddFindingComment(comment) => {
+            insert_finding_comment(conn, b, comment).await?;
+        }
+        Write::RecordFindingRetest {
+            retest,
+            expected_version,
+            new_triage_status,
+            new_reopen_count,
+            confirmed_by,
+            confirmed_confidence_bps,
+            detail_jcs,
+        } => {
+            require_jcs("finding history detail", &detail_jcs)?;
+            let current = read::finding_in(&mut *conn, boundary, &retest.finding)
+                .await?
+                .ok_or_else(|| StoreError::NotFound(format!("finding {}", retest.finding)))?;
+            if current.version != expected_version {
+                return Err(StoreError::version_conflict(
+                    format!("finding {}", retest.finding),
+                    Some(expected_version),
+                    Some(current.version),
+                ));
+            }
+            insert_finding_retest(conn, b, &retest).await?;
+            let target_status = new_triage_status
+                .map(TriageStatus::as_str)
+                .unwrap_or(&current.status);
+            let target_reopen = new_reopen_count.unwrap_or(current.reopen_count);
+            let target_confirmed_by = confirmed_by.or(current.confirmed_by);
+            let target_conf = confirmed_confidence_bps.or(current.confirmed_confidence_bps);
+            let done = sqlx::query(
+                "UPDATE finding SET status = ?, reopen_count = ?, confirmed_by = ?, \
+                 confirmed_confidence_bps = ?, version = version + 1, updated_at = ? \
+                 WHERE boundary_id = ? AND id = ? AND version = ?",
+            )
+            .bind(target_status)
+            .bind(i64::from(target_reopen))
+            .bind(target_confirmed_by.as_ref().map(PrincipalId::as_str))
+            .bind(target_conf.map(i64::from))
+            .bind(retest.recorded_at.to_string())
+            .bind(b)
+            .bind(retest.finding.as_str())
+            .bind(int(expected_version)?)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                return Err(StoreError::version_conflict(
+                    format!("finding {}", retest.finding),
+                    Some(expected_version),
+                    None,
+                ));
+            }
+            append_finding_history(
+                conn,
+                b,
+                &retest.finding,
+                expected_version + 1,
+                &retest.actor,
+                "retest.record",
+                Some(&current.status),
+                new_triage_status.map(TriageStatus::as_str),
+                &detail_jcs,
+                retest.recorded_at,
+            )
+            .await?;
+        }
+        Write::PutOidcLink(link) => {
+            sqlx::query(
+                "INSERT INTO oidc_link (boundary_id, id, issuer, subject, principal_id, \
+                 linked_by, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(link.id.as_str())
+            .bind(link.issuer.as_str())
+            .bind(link.subject.as_str())
+            .bind(link.principal.as_str())
+            .bind(link.linked_by.as_str())
+            .bind(link.created_at.to_string())
+            .bind(link.revoked_at.map(|t| t.to_string()))
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::RevokeOidcLink { id, at } => {
+            let done = sqlx::query(
+                "UPDATE oidc_link SET revoked_at = ? WHERE boundary_id = ? AND id = ? \
+                 AND revoked_at IS NULL",
+            )
+            .bind(at.to_string())
+            .bind(b)
+            .bind(id.as_str())
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if done.rows_affected() == 0 {
+                let exists =
+                    sqlx::query("SELECT 1 FROM oidc_link WHERE boundary_id = ? AND id = ?")
+                        .bind(b)
+                        .bind(id.as_str())
+                        .fetch_optional(conn)
+                        .await
+                        .map_err(db_error)?;
+                if exists.is_none() {
+                    return Err(StoreError::NotFound(format!("oidc link {id}")));
+                }
+            }
+        }
+        Write::PutMembership(m) => {
+            sqlx::query(
+                "INSERT INTO boundary_membership (boundary_id, principal_id, status, added_by, \
+                 created_at, removed_at) VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (boundary_id, principal_id) DO UPDATE SET \
+                 status = excluded.status, added_by = excluded.added_by, \
+                 removed_at = excluded.removed_at",
+            )
+            .bind(b)
+            .bind(m.principal.as_str())
+            .bind(m.status.as_str())
+            .bind(m.added_by.as_str())
+            .bind(m.created_at.to_string())
+            .bind(m.removed_at.map(|t| t.to_string()))
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::AppendSyncEvent {
+            expected_head,
+            event,
+        } => {
+            require_jcs("sync event payload", &event.payload_jcs)?;
+            let existing = sqlx::query(
+                "SELECT event_hash FROM sync_event WHERE boundary_id = ? AND event_id = ?",
+            )
+            .bind(b)
+            .bind(event.event_id.as_str())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_error)?;
+            if let Some(row) = existing {
+                let stored = codec::digest(&row, "event_hash")?;
+                if stored == event.event_hash {
+                    return Ok(());
+                }
+                return Err(StoreError::Conflict {
+                    entity: format!("sync event {}", event.event_id),
+                    expected: event.event_hash.to_string(),
+                    found: stored.to_string(),
+                });
+            }
+            let current = read::sync_head_in(&mut *conn, boundary).await?;
+            if current != expected_head {
+                return Err(StoreError::head_conflict(
+                    format!("sync chain of {boundary}"),
+                    expected_head.as_ref(),
+                    current.as_ref(),
+                ));
+            }
+            let expected_seq = expected_head.map_or(1, |h| h.seq + 1);
+            let expected_prev = match &expected_head {
+                Some(h) => h.link_hash,
+                None => corro_model::framed_sha256(
+                    corro_model::hash::domains::SYNC_GENESIS,
+                    boundary.as_str().as_bytes(),
+                ),
+            };
+            if event.seq != expected_seq || event.prev_hash != expected_prev {
+                return Err(StoreError::Integrity(format!(
+                    "sync event {} (seq {}) does not extend chain head seq {}",
+                    event.event_id,
+                    event.seq,
+                    expected_seq.saturating_sub(1)
+                )));
+            }
+            sqlx::query(
+                "INSERT INTO sync_event (boundary_id, seq, event_id, prev_hash, event_hash, \
+                 schema_version, kind, payload_jcs, signer_fp, signature, created_at, \
+                 tsa_token_der) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(b)
+            .bind(int(event.seq)?)
+            .bind(event.event_id.as_str())
+            .bind(event.prev_hash.to_string())
+            .bind(event.event_hash.to_string())
+            .bind(i64::from(event.schema_version))
+            .bind(event.kind.as_str())
+            .bind(event.payload_jcs.as_str())
+            .bind(event.signer_fp.as_str())
+            .bind(event.signature.as_slice())
+            .bind(event.created_at.to_string())
+            .bind(event.tsa_token_der.as_deref())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
+        Write::UpsertSyncCursor(cursor) => {
+            sqlx::query(
+                "INSERT INTO sync_cursor (boundary_id, peer_id, last_seq, last_event_hash, \
+                 updated_at) VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT (boundary_id, peer_id) DO UPDATE SET \
+                 last_seq = excluded.last_seq, last_event_hash = excluded.last_event_hash, \
+                 updated_at = excluded.updated_at \
+                 WHERE excluded.last_seq >= sync_cursor.last_seq",
+            )
+            .bind(b)
+            .bind(cursor.peer_id.as_str())
+            .bind(int(cursor.last_seq)?)
+            .bind(cursor.last_event_hash.to_string())
+            .bind(cursor.updated_at.to_string())
+            .execute(conn)
+            .await
+            .map_err(db_error)?;
+        }
         other => {
-            return Err(rejected(format!(
-                "write not supported by this backend: {other:?}"
-            )));
+            crate::p1_write::apply_p1(conn, boundary, other).await?;
         }
     }
     Ok(())
@@ -949,6 +1351,27 @@ async fn append_evidence(
             "evidence link {} does not extend the chain of {}",
             link.seq, link.engagement
         )));
+    }
+    let blob_row = sqlx::query("SELECT sha256 FROM blob WHERE boundary_id = ? AND blake3 = ?")
+        .bind(boundary.as_str())
+        .bind(link.content_blake3.to_string())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_error)?;
+    match blob_row {
+        None => {
+            return Err(StoreError::Integrity(format!(
+                "missing backing blob {} for evidence link {} of {}",
+                link.content_blake3, link.seq, link.engagement
+            )));
+        }
+        Some(row) if codec::digest(&row, "sha256")? != link.content_sha256 => {
+            return Err(StoreError::Integrity(format!(
+                "backing blob {} sha256 mismatch for evidence link {} of {}",
+                link.content_blake3, link.seq, link.engagement
+            )));
+        }
+        Some(_) => {}
     }
     sqlx::query(
         "INSERT INTO evidence_link (boundary_id, engagement_id, seq, prev, content_sha256, \
@@ -1405,8 +1828,9 @@ async fn put_revision(
     .map_err(db_error)?;
     for affected in &revision.affected {
         sqlx::query(
-            "INSERT OR IGNORE INTO advisory_affected (boundary_id, advisory_id, doc_sha256, \
-             ecosystem, package, ranges_jcs, versions_jcs) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO advisory_affected (boundary_id, advisory_id, doc_sha256, \
+             ecosystem, package, ranges_jcs, versions_jcs) VALUES (?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (boundary_id, advisory_id, doc_sha256, ecosystem, package) DO NOTHING",
         )
         .bind(b)
         .bind(revision.advisory_id.as_str())
@@ -1421,7 +1845,8 @@ async fn put_revision(
     }
     for alias in &revision.aliases {
         sqlx::query(
-            "INSERT OR IGNORE INTO advisory_alias (boundary_id, advisory_id, alias) VALUES (?, ?, ?)",
+            "INSERT INTO advisory_alias (boundary_id, advisory_id, alias) VALUES (?, ?, ?) \
+             ON CONFLICT (boundary_id, advisory_id, alias) DO NOTHING",
         )
         .bind(b)
         .bind(revision.advisory_id.as_str())
@@ -1430,5 +1855,112 @@ async fn put_revision(
         .await
         .map_err(db_error)?;
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_finding_history(
+    conn: &mut SqliteConnection,
+    boundary: &str,
+    finding: &FindingId,
+    version: u64,
+    actor: &PrincipalId,
+    event_kind: &str,
+    from_status: Option<&str>,
+    to_status: Option<&str>,
+    detail_jcs: &str,
+    at: UtcTimestamp,
+) -> StoreResult<()> {
+    let row = sqlx::query(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM finding_history \
+         WHERE boundary_id = ? AND finding_id = ?",
+    )
+    .bind(boundary)
+    .bind(finding.as_str())
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    let next_seq = codec::uint(&row, "max_seq")? + 1;
+    sqlx::query(
+        "INSERT INTO finding_history (boundary_id, finding_id, seq, version, actor_id, \
+         event_kind, from_status, to_status, detail_jcs, at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(boundary)
+    .bind(finding.as_str())
+    .bind(int(next_seq)?)
+    .bind(int(version)?)
+    .bind(actor.as_str())
+    .bind(event_kind)
+    .bind(from_status)
+    .bind(to_status)
+    .bind(detail_jcs)
+    .bind(at.to_string())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn next_finding_assignment_seq(
+    conn: &mut SqliteConnection,
+    boundary: &str,
+    finding: &FindingId,
+) -> StoreResult<u64> {
+    let row = sqlx::query(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM finding_assignment \
+         WHERE boundary_id = ? AND finding_id = ?",
+    )
+    .bind(boundary)
+    .bind(finding.as_str())
+    .fetch_one(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(codec::uint(&row, "max_seq")? + 1)
+}
+
+async fn insert_finding_comment(
+    conn: &mut SqliteConnection,
+    boundary: &str,
+    comment: FindingCommentRecord,
+) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT INTO finding_comment (boundary_id, id, finding_id, author_id, body, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(boundary)
+    .bind(comment.id.as_str())
+    .bind(comment.finding.as_str())
+    .bind(comment.author.as_str())
+    .bind(comment.body.as_str())
+    .bind(comment.created_at.to_string())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn insert_finding_retest(
+    conn: &mut SqliteConnection,
+    boundary: &str,
+    retest: &FindingRetestRecord,
+) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT INTO finding_retest (boundary_id, id, finding_id, actor_id, outcome, \
+         confidence_bps, evidence_seq, note, recorded_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(boundary)
+    .bind(retest.id.as_str())
+    .bind(retest.finding.as_str())
+    .bind(retest.actor.as_str())
+    .bind(retest.outcome.as_str())
+    .bind(retest.confidence_bps.map(i64::from))
+    .bind(retest.evidence_seq.map(int).transpose()?)
+    .bind(retest.note.as_deref())
+    .bind(retest.recorded_at.to_string())
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
     Ok(())
 }

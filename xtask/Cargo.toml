@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ed25519-dalek.workspace = true
+flate2.workspace = true
 getrandom.workspace = true
 jsonschema.workspace = true
 proc-macro2.workspace = true
@@ -17,6 +18,7 @@ serde_json.workspace = true
 sha2.workspace = true
 syn.workspace = true
 toml.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

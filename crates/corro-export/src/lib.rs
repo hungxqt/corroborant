@@ -8,9 +8,13 @@
 pub mod cyclonedx;
 pub mod input;
 pub mod json;
+pub mod openvex;
+pub mod quality;
+pub mod report;
 pub mod sarif;
 pub mod serial;
 pub mod spdx;
+pub mod spdx3;
 
 use corro_model::CanonError;
 
@@ -20,7 +24,7 @@ pub use input::{
     MatchStatus, Origin, Rank, RankingPolicy, Sbom, ScanSummary, Tool,
 };
 
-/// Output formats supported in P0.
+/// Output formats supported by `corro-export`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Format {
     /// CycloneDX 1.7 JSON.
@@ -29,6 +33,8 @@ pub enum Format {
     CycloneDx16,
     /// SPDX 2.3 JSON.
     Spdx23,
+    /// SPDX 3.0.1 JSON-LD (P1.5).
+    Spdx301,
     /// SARIF 2.1.0.
     Sarif210,
     /// Canonical JSON (RFC 8785 profile `corro-jcs-1`).
@@ -37,10 +43,11 @@ pub enum Format {
 
 impl Format {
     /// Every format.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::CycloneDx17,
         Self::CycloneDx16,
         Self::Spdx23,
+        Self::Spdx301,
         Self::Sarif210,
         Self::Json,
     ];
@@ -51,6 +58,7 @@ impl Format {
             Self::CycloneDx17 => "1.7",
             Self::CycloneDx16 => "1.6",
             Self::Spdx23 => "SPDX-2.3",
+            Self::Spdx301 => "SPDX-3.0.1",
             Self::Sarif210 => "2.1.0",
             Self::Json => "corro-jcs-1",
         }
@@ -58,7 +66,10 @@ impl Format {
 
     /// True for the SBOM formats.
     pub const fn is_sbom(self) -> bool {
-        matches!(self, Self::CycloneDx17 | Self::CycloneDx16 | Self::Spdx23)
+        matches!(
+            self,
+            Self::CycloneDx17 | Self::CycloneDx16 | Self::Spdx23 | Self::Spdx301
+        )
     }
 }
 
@@ -126,6 +137,7 @@ pub fn export_sbom(format: Format, sbom: &Sbom) -> Result<Vec<u8>, ExportError> 
         Format::CycloneDx17 => cyclonedx::render(sbom, cyclonedx::SpecVersion::V1_7),
         Format::CycloneDx16 => cyclonedx::render(sbom, cyclonedx::SpecVersion::V1_6),
         Format::Spdx23 => spdx::render(sbom),
+        Format::Spdx301 => spdx3::render(sbom),
         Format::Sarif210 | Format::Json => Err(ExportError::UnsupportedFormat {
             format,
             document: "an SBOM",
@@ -138,7 +150,7 @@ pub fn export_findings(format: Format, report: &FindingsReport) -> Result<Vec<u8
     match format {
         Format::Sarif210 => sarif::render(report),
         Format::Json => json::findings(report),
-        Format::CycloneDx17 | Format::CycloneDx16 | Format::Spdx23 => {
+        Format::CycloneDx17 | Format::CycloneDx16 | Format::Spdx23 | Format::Spdx301 => {
             Err(ExportError::UnsupportedFormat {
                 format,
                 document: "a findings report",
@@ -272,7 +284,12 @@ mod tests {
         let sbom: Vec<Format> = Format::ALL.into_iter().filter(|f| f.is_sbom()).collect();
         assert_eq!(
             sbom,
-            vec![Format::CycloneDx17, Format::CycloneDx16, Format::Spdx23]
+            vec![
+                Format::CycloneDx17,
+                Format::CycloneDx16,
+                Format::Spdx23,
+                Format::Spdx301
+            ]
         );
     }
 }

@@ -22,6 +22,9 @@ toml.workspace = true
 url.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-acl.workspace = true
+
 [dev-dependencies]
 corro-store-sqlite.workspace = true
 corro-testkit.workspace = true

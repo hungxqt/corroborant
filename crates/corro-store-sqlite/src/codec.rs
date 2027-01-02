@@ -2,8 +2,10 @@
 //! decode failure is an integrity error: the store wrote only canonical forms.
 
 use corro_model::{
-    Blake3Digest, BoundaryId, Digest32, EngagementId, EngagementStatus, FindingId, JobId,
-    PrincipalId, Purl, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp,
+    Blake3Digest, BoundaryId, ClaimId, Digest32, EngagementId, EngagementStatus, FindingCommentId,
+    FindingId, FindingRetestId, JobId, OidcLinkId, PrincipalId, ProjectId, ProjectSnapshotId, Purl,
+    QualityProfileId, ReachabilityVerdictId, ReportId, RetentionClass, RiskAcceptanceId, ScanRunId,
+    SuppressionId, SyncEventId, SyncRunId, UtcTimestamp,
 };
 use corro_store::{StoreError, StoreResult};
 use sqlx::Row;
@@ -173,5 +175,25 @@ id_decoder!(principal_id, opt_principal_id, PrincipalId);
 id_decoder!(engagement_id, opt_engagement_id, EngagementId);
 id_decoder!(scan_run_id, opt_scan_run_id, ScanRunId);
 id_decoder!(finding_id, opt_finding_id, FindingId);
+id_decoder!(finding_comment_id, opt_finding_comment_id, FindingCommentId);
+id_decoder!(finding_retest_id, opt_finding_retest_id, FindingRetestId);
 id_decoder!(job_id, opt_job_id, JobId);
 id_decoder!(sync_run_id, opt_sync_run_id, SyncRunId);
+id_decoder!(oidc_link_id, opt_oidc_link_id, OidcLinkId);
+id_decoder!(sync_event_id, opt_sync_event_id, SyncEventId);
+id_decoder!(project_id, opt_project_id, ProjectId);
+id_decoder!(
+    project_snapshot_id,
+    opt_project_snapshot_id,
+    ProjectSnapshotId
+);
+id_decoder!(quality_profile_id, opt_quality_profile_id, QualityProfileId);
+id_decoder!(suppression_id, opt_suppression_id, SuppressionId);
+id_decoder!(
+    reachability_verdict_id,
+    opt_reachability_verdict_id,
+    ReachabilityVerdictId
+);
+id_decoder!(claim_id, opt_claim_id, ClaimId);
+id_decoder!(report_id, opt_report_id, ReportId);
+id_decoder!(risk_acceptance_id, opt_risk_acceptance_id, RiskAcceptanceId);

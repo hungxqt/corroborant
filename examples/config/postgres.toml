@@ -1,0 +1,33 @@
+# Corroborant PostgreSQL multi-tenant team server example.
+# Set `CORRO_DATABASE_URL` in the runtime environment to an unprivileged `corro_app` role
+# (NO table ownership, NO SUPERUSER, NO BYPASSRLS). Migrations run separately with a migration role.
+#
+# Example env (do NOT hardcode real passwords in config files):
+#   CORRO_DATABASE_URL=postgres://corro_app@db.internal:5432/corro?sslmode=verify-full
+#   CORRO_OIDC_ISSUER=https://idp.example.invalid
+#   CORRO_OIDC_JWKS_URL=https://idp.example.invalid/.well-known/jwks.json
+#   CORRO_OIDC_AUDIENCE=corro-api
+#   CORRO_CORS_ORIGIN=https://console.example.invalid
+
+[gate]
+skew_seconds = 0
+
+[confidence]
+standard_bps = 8000
+proof_bps = 9500
+deterministic_bps = 9900
+
+[retention]
+raw_output = "P30D"
+tool_log = "P30D"
+raw_output_server = "P90D"
+tool_log_server = "P90D"
+finding_history = "P730D"
+custody = "P2555D"
+operational_log = "P30D"
+
+[server]
+# Terminate TLS at a reverse proxy in front of `corro-server`'s HTTP listener.
+bind = "127.0.0.1:8080"
+max_body_bytes = 16777216
+# tsa_url = "https://tsa.internal/timestamp"

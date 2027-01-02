@@ -8,8 +8,9 @@
 //! [`Authenticated`] has private fields, and it is the only input the
 //! authoriser accepts.
 
-use corro_model::{AuditOutcome, BoundaryId, PrincipalId, UtcTimestamp};
-use corro_store::{CredentialRecord, PrincipalKind, Role, Store};
+use corro_model::{AuditOutcome, BoundaryId, PrincipalId, UtcTimestamp, sha256};
+use corro_store::{CredentialKind, CredentialRecord, MembershipStatus, PrincipalKind, Role, Store};
+use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::KernelError;
 use crate::audit::AuditBuilder;
@@ -114,6 +115,127 @@ pub async fn authenticate<S: Store>(
     let credential = Credential {
         presented_key_sha256: fingerprint,
         kind: enrolled.kind.as_str().to_owned(),
+        enrolled: Some(enrolled),
+        recovery: false,
+    };
+    Ok(Authenticated::from_parts(
+        boundary.clone(),
+        principal,
+        credential,
+        now,
+    ))
+}
+
+async fn is_removed_member<S: Store>(
+    store: &S,
+    boundary: &BoundaryId,
+    principal: &PrincipalId,
+) -> Result<bool, KernelError> {
+    Ok(store
+        .memberships(boundary)
+        .await?
+        .into_iter()
+        .any(|m| &m.principal == principal && m.status == MembershipStatus::Removed))
+}
+
+/// Authenticates a signed HTTP request using an enrolled Ed25519 public key
+/// and a strict signature over the canonical request bytes (P1.3, INV-89, INV-90).
+pub async fn authenticate_signed_request<S: Store>(
+    store: &S,
+    boundary: &BoundaryId,
+    public_key: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+    now: UtcTimestamp,
+) -> Result<Authenticated, KernelError> {
+    let verifying = VerifyingKey::from_bytes(public_key).map_err(|_| unauthenticated())?;
+    let sig = Signature::from_bytes(signature);
+    verifying
+        .verify_strict(message, &sig)
+        .map_err(|_| unauthenticated())?;
+    let fingerprint = sha256(public_key);
+    let Some(enrolled) = store.credential(boundary, &fingerprint).await? else {
+        return Err(unauthenticated());
+    };
+    if enrolled.revoked_at.is_some() || enrolled.key_sha256 != fingerprint {
+        return Err(unauthenticated());
+    }
+    let Some(record) = store
+        .principals(boundary)
+        .await?
+        .into_iter()
+        .find(|p| p.id == enrolled.principal)
+    else {
+        return Err(unauthenticated());
+    };
+    let roles = store.role_bindings(boundary, &record.id).await?;
+    let removed = is_removed_member(store, boundary, &record.id).await?;
+    let principal = Principal {
+        id: record.id,
+        kind: record.kind,
+        member: !roles.is_empty() && !removed,
+        roles,
+    };
+    let credential = Credential {
+        presented_key_sha256: fingerprint,
+        kind: enrolled.kind.as_str().to_owned(),
+        enrolled: Some(enrolled),
+        recovery: false,
+    };
+    Ok(Authenticated::from_parts(
+        boundary.clone(),
+        principal,
+        credential,
+        now,
+    ))
+}
+
+/// Authenticates an already-cryptographically-verified OIDC `(issuer, subject)`
+/// by requiring an exact active admin-linked row in `oidc_link` (INV-90, P1.3).
+/// Roles and membership are loaded strictly from the store, never from IdP claims.
+pub async fn authenticate_oidc<S: Store>(
+    store: &S,
+    boundary: &BoundaryId,
+    issuer: &str,
+    subject: &str,
+    now: UtcTimestamp,
+) -> Result<Authenticated, KernelError> {
+    let Some(link) = store
+        .oidc_link_by_subject(boundary, issuer, subject)
+        .await?
+    else {
+        return Err(unauthenticated());
+    };
+    if link.revoked_at.is_some() || link.issuer != issuer || link.subject != subject {
+        return Err(unauthenticated());
+    }
+    let Some(record) = store
+        .principals(boundary)
+        .await?
+        .into_iter()
+        .find(|p| p.id == link.principal)
+    else {
+        return Err(unauthenticated());
+    };
+    let roles = store.role_bindings(boundary, &record.id).await?;
+    let removed = is_removed_member(store, boundary, &record.id).await?;
+    let key_sha256 = sha256(link.id.as_str().as_bytes());
+    let enrolled = CredentialRecord {
+        key_sha256,
+        principal: record.id.clone(),
+        kind: CredentialKind::OidcFederated,
+        created_at: link.created_at,
+        revoked_at: link.revoked_at,
+    };
+    let principal = Principal {
+        id: record.id,
+        kind: record.kind,
+        member: !roles.is_empty() && !removed,
+        roles,
+    };
+    let credential = Credential {
+        presented_key_sha256: key_sha256,
+        kind: CredentialKind::OidcFederated.as_str().to_owned(),
         enrolled: Some(enrolled),
         recovery: false,
     };

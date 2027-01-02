@@ -47,8 +47,13 @@ async fn the_embedded_schema_applies_once_and_reopens() {
     store.close().await;
     let again = SqliteStore::open(&path, at_seconds(10)).await.unwrap();
     again.close().await;
-    assert_eq!(MIGRATIONS.len(), 1);
+    assert_eq!(MIGRATIONS.len(), 6);
     assert_eq!(MIGRATIONS[0].name, "p0");
+    assert_eq!(MIGRATIONS[1].name, "p1");
+    assert_eq!(MIGRATIONS[2].name, "p2");
+    assert_eq!(MIGRATIONS[3].name, "p3");
+    assert_eq!(MIGRATIONS[4].name, "p4");
+    assert_eq!(MIGRATIONS[5].name, "p5_hardening");
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
-# Hướng dẫn bắt đầu nhanh Corroborant P0 (Tiếng Việt)
+# Hướng dẫn bắt đầu nhanh Corroborant (Tiếng Việt)
 
-Corroborant P0 cung cấp governance kernel cục bộ, trình phân tích thành phần phần mềm (SCA) chạy
+Corroborant cung cấp governance kernel cục bộ, trình phân tích thành phần phần mềm (SCA) chạy
 trong sandbox WebAssembly (`crates.io`, `npm`, `Go`, `PyPI`), xuất SBOM tất định (CycloneDX
 1.7/1.6 và SPDX 2.3), đối chiếu advisory (OSV, KEV, EPSS), xếp hạng rủi ro (`corro.risk-order`
 v1), cùng chuỗi bằng chứng và chuỗi audit chống giả mạo.
@@ -13,12 +13,12 @@ v1), cùng chuỗi bằng chứng và chuỗi audit chống giả mạo.
 ## 1. Build CLI và plugin bundle cho môi trường phát triển
 
 ```sh
-cargo build --locked -p corro
+cargo build --locked -p corro -p corro-server -p corro-agent
 cargo xtask build-plugins --dev-key
 ```
 
-Lệnh `build-plugins --dev-key` tạo khóa ký dev và trust root tại `target/dev-keys/` và cài bundle
-đã ký vào `target/plugins/`.
+Lệnh `build-plugins --dev-key` tạo khóa ký dev và trust root tại `target/dev-keys/` và cài cả hai
+bundle đã ký (`corro-engine-sca` và `corro-engine-static`) vào `target/plugins/`.
 
 Với bản phát hành chính thức, bỏ `--dev-key` và ký digest in ra ngoại tuyến trên hardware token
 (xem [`release/README.md`](../release/README.md)).
@@ -107,4 +107,6 @@ corro retention run
 
 Thời gian lưu giữ lớn hơn hoặc bằng mức sàn của từng class luôn hợp lệ. Muốn rút ngắn dưới mức
 sàn cần policy đã ký bởi Administrator (hash domain `corro.retention-policy.v1`). Dữ liệu
-`custody` không bao giờ bị xóa ở P0.
+`custody` không bao giờ bị xóa bởi lệnh `retention run` thông thường. Việc hết hạn toàn chuỗi chỉ
+được thực hiện sau 7+ năm kể từ mọi liên kết bằng tombstone và checkpoint đã ký
+(`corro governance expire-chain`). Xem thêm các mẫu cấu hình tại `examples/config/*.toml`.

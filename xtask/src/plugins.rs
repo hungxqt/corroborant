@@ -38,6 +38,46 @@ pub const MANIFEST_DOMAIN: &str = "corro.plugin-manifest.v1";
 /// Hash domain of the signed default retention policy digest (decision 0002).
 pub const RETENTION_POLICY_DOMAIN: &str = "corro.retention-policy.v1";
 
+/// Supported plugin contracts built and signed by `cargo xtask build-plugins`.
+#[derive(Debug, Clone, Copy)]
+struct PluginSpec {
+    package: &'static str,
+    wasm_filename: &'static str,
+    contract: &'static str,
+    tool_family: &'static str,
+    types_import: &'static str,
+    world_header: &'static str,
+    wit_dir: &'static str,
+}
+
+const PLUGINS: &[PluginSpec] = &[
+    PluginSpec {
+        package: PLUGIN_NAME,
+        wasm_filename: "corro_engine_sca.wasm",
+        contract: CONTRACT,
+        tool_family: TOOL_FAMILY,
+        types_import: "corroborant:sca/types@0.1.0",
+        world_header: "world sca-analyzer {",
+        wit_dir: "crates/corro-plugin-sdk/wit",
+    },
+    PluginSpec {
+        package: STATIC_PLUGIN_NAME,
+        wasm_filename: "corro_engine_static.wasm",
+        contract: STATIC_CONTRACT,
+        tool_family: STATIC_TOOL_FAMILY,
+        types_import: "corroborant:static-analysis/types@0.1.0",
+        world_header: "world static-analyzer {",
+        wit_dir: "crates/corro-plugin-sdk/wit-static",
+    },
+];
+
+/// The first-party static analyzer bundle name and crate (P1.5).
+pub const STATIC_PLUGIN_NAME: &str = "corro-engine-static";
+/// The WIT contract the static analyzer implements.
+pub const STATIC_CONTRACT: &str = "corroborant:static-analysis@0.1.0";
+/// The tool family of static analyzers.
+pub const STATIC_TOOL_FAMILY: &str = "static";
+
 /// The fields of `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -45,6 +85,10 @@ pub struct Manifest {
     pub name: String,
     /// Plugin version.
     pub version: String,
+    /// WIT contract string.
+    pub contract: String,
+    /// Tool family string.
+    pub tool_family: String,
     /// SHA-256 of `component.wasm`, lowercase hex.
     pub component_sha256: String,
 }
@@ -58,10 +102,10 @@ impl Manifest {
                 "component_sha256",
                 format!("sha256:{}", self.component_sha256),
             ),
-            ("contract", CONTRACT.to_owned()),
+            ("contract", self.contract.clone()),
             ("name", self.name.clone()),
             ("schema", MANIFEST_SCHEMA.to_owned()),
-            ("tool_family", TOOL_FAMILY.to_owned()),
+            ("tool_family", self.tool_family.clone()),
             ("version", self.version.clone()),
         ];
         let mut json = String::from("{");
@@ -169,8 +213,21 @@ pub fn genesis_trusted_keys_json(public_keys: &[[u8; 32]]) -> String {
 /// interfaces the Rust standard library links (`wasi:io`, `wasi:clocks`, `wasi:cli`,
 /// `wasi:random`). Documentation comments and indentation are ignored.
 pub fn check_component_wit(component_wit: &str, contract_wit: &str) -> Result<(), Vec<String>> {
+    check_component_wit_for(
+        component_wit,
+        contract_wit,
+        "corroborant:sca/types@0.1.0",
+        "world sca-analyzer {",
+    )
+}
+
+pub fn check_component_wit_for(
+    component_wit: &str,
+    contract_wit: &str,
+    types_import: &str,
+    world_header: &str,
+) -> Result<(), Vec<String>> {
     let mut problems = Vec::new();
-    let types_import = "corroborant:sca/types@0.1.0";
     let allowed_wasi = ["wasi:io/", "wasi:clocks/", "wasi:cli/", "wasi:random/"];
     let lines = significant_lines(component_wit);
 
@@ -192,7 +249,7 @@ pub fn check_component_wit(component_wit: &str, contract_wit: &str) -> Result<()
     }
 
     let contract = significant_lines(contract_wit);
-    let contract_world = block(&contract, "world sca-analyzer {").unwrap_or_default();
+    let contract_world = block(&contract, world_header).unwrap_or_default();
     let expected_exports: Vec<&str> = contract_world
         .iter()
         .copied()
@@ -267,94 +324,110 @@ pub fn run(root: &Path, options: Options) -> Result<(), String> {
         .map_err(|error| format!("cannot create {}: {error}", target_dir.display()))?;
     let target_dir = crate::dist::plain_absolute(&target_dir)?;
 
-    // The component is built reproducibly, so a bundle signed offline from a local build
-    // matches the one the release workflow builds.
-    let mut build = Command::new(&cargo);
-    build
-        .current_dir(root)
-        .args([
-            "build",
-            "--package",
-            PLUGIN_NAME,
-            "--target",
-            "wasm32-wasip2",
-            "--release",
-            "--locked",
-        ])
-        .env_remove("RUSTFLAGS");
+    let version = workspace_version(root)?;
     let home = crate::dist::cargo_home().and_then(|home| crate::dist::plain_absolute(&home).ok());
-    for (name, value) in crate::dist::reproducible_env(
-        &crate::dist::plain_absolute(root)?,
-        &target_dir,
-        home.as_deref(),
-        "wasm32-wasip2",
-    ) {
-        build.env(name, value);
-    }
-    let status = build
-        .status()
-        .map_err(|error| format!("cannot run cargo: {error}"))?;
-    if !status.success() {
-        return Err(format!("building {PLUGIN_NAME} for wasm32-wasip2 failed"));
-    }
-    let component_path = target_dir.join("wasm32-wasip2/release/corro_engine_sca.wasm");
-
-    let component_wit = wasm_tools_wit(&component_path)?;
-    let contract_wit = wasm_tools_wit(&root.join("crates/corro-plugin-sdk/wit"))?;
-    check_component_wit(&component_wit, &contract_wit).map_err(|problems| {
-        format!(
-            "the component does not match {CONTRACT}:\n  {}",
-            problems.join("\n  ")
-        )
-    })?;
-
-    let component = fs::read(&component_path)
-        .map_err(|error| format!("cannot read {}: {error}", component_path.display()))?;
-    let manifest = Manifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: workspace_version(root)?,
-        component_sha256: hex(&Sha256::digest(&component)),
-    };
-    let manifest_json = manifest.to_canonical_json()?;
-
-    let bundle = target_dir.join("plugins").join(PLUGIN_NAME);
-    fs::create_dir_all(&bundle)
-        .map_err(|error| format!("cannot create {}: {error}", bundle.display()))?;
-    write(&bundle.join("component.wasm"), &component)?;
-    write(&bundle.join("manifest.json"), manifest_json.as_bytes())?;
-    let signature_path = bundle.join("manifest.sig");
-
-    if options.dev_key {
-        let keys = target_dir.join("dev-keys");
-        let key = dev_key(&keys)?;
-        write(
-            &signature_path,
-            signatures_json(manifest_json.as_bytes(), &[&key]).as_bytes(),
-        )?;
-        println!(
-            "build-plugins: signed with the development key in {}",
-            keys.display()
-        );
-    } else {
-        if signature_path.exists() {
-            fs::remove_file(&signature_path).map_err(|error| {
-                format!(
-                    "cannot remove a stale {}: {error}",
-                    signature_path.display()
-                )
-            })?;
+    let abs_root = crate::dist::plain_absolute(root)?;
+    for spec in PLUGINS {
+        let mut build = Command::new(&cargo);
+        build
+            .current_dir(root)
+            .args([
+                "build",
+                "--package",
+                spec.package,
+                "--target",
+                "wasm32-wasip2",
+                "--release",
+                "--locked",
+            ])
+            .env_remove("RUSTFLAGS");
+        for (name, value) in
+            crate::dist::reproducible_env(&abs_root, &target_dir, home.as_deref(), "wasm32-wasip2")
+        {
+            build.env(name, value);
         }
-        let digest = framed_sha256(MANIFEST_DOMAIN, manifest_json.as_bytes());
+        let status = build
+            .status()
+            .map_err(|error| format!("cannot run cargo: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "building {} for wasm32-wasip2 failed",
+                spec.package
+            ));
+        }
+        let component_path = target_dir
+            .join("wasm32-wasip2/release")
+            .join(spec.wasm_filename);
+
+        let component_wit = wasm_tools_wit(&component_path)?;
+        let contract_wit = wasm_tools_wit(&root.join(spec.wit_dir))?;
+        check_component_wit_for(
+            &component_wit,
+            &contract_wit,
+            spec.types_import,
+            spec.world_header,
+        )
+        .map_err(|problems| {
+            format!(
+                "the component {} does not match {}:\n  {}",
+                spec.package,
+                spec.contract,
+                problems.join("\n  ")
+            )
+        })?;
+
+        let component = fs::read(&component_path)
+            .map_err(|error| format!("cannot read {}: {error}", component_path.display()))?;
+        let manifest = Manifest {
+            name: spec.package.to_owned(),
+            version: version.clone(),
+            contract: spec.contract.to_owned(),
+            tool_family: spec.tool_family.to_owned(),
+            component_sha256: hex(&Sha256::digest(&component)),
+        };
+        let manifest_json = manifest.to_canonical_json()?;
+
+        let bundle = target_dir.join("plugins").join(spec.package);
+        fs::create_dir_all(&bundle)
+            .map_err(|error| format!("cannot create {}: {error}", bundle.display()))?;
+        write(&bundle.join("component.wasm"), &component)?;
+        write(&bundle.join("manifest.json"), manifest_json.as_bytes())?;
+        let signature_path = bundle.join("manifest.sig");
+
+        if options.dev_key {
+            let keys = target_dir.join("dev-keys");
+            let key = dev_key(&keys)?;
+            write(
+                &signature_path,
+                signatures_json(manifest_json.as_bytes(), &[&key]).as_bytes(),
+            )?;
+            println!(
+                "build-plugins: signed {} with the development key in {}",
+                spec.package,
+                keys.display()
+            );
+        } else {
+            if signature_path.exists() {
+                fs::remove_file(&signature_path).map_err(|error| {
+                    format!(
+                        "cannot remove a stale {}: {error}",
+                        signature_path.display()
+                    )
+                })?;
+            }
+            let digest = framed_sha256(MANIFEST_DOMAIN, manifest_json.as_bytes());
+            println!(
+                "build-plugins: {} unsigned; sign the {MANIFEST_DOMAIN} digest {} offline with the release key",
+                spec.package,
+                hex(&digest)
+            );
+        }
         println!(
-            "build-plugins: unsigned; sign the {MANIFEST_DOMAIN} digest {} offline with the release key",
-            hex(&digest)
+            "build-plugins: {} (component sha256:{})",
+            bundle.display(),
+            manifest.component_sha256
         );
     }
-    println!(
-        "build-plugins: {} (component sha256:{})",
-        bundle.display(),
-        manifest.component_sha256
-    );
     Ok(())
 }
 
@@ -515,6 +588,8 @@ mod tests {
         let manifest = Manifest {
             name: "corro-engine-sca".to_owned(),
             version: "0.1.0".to_owned(),
+            contract: CONTRACT.to_owned(),
+            tool_family: TOOL_FAMILY.to_owned(),
             component_sha256: "ab".repeat(32),
         };
         assert_eq!(

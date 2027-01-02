@@ -13,12 +13,37 @@
 //! which is local bootstrap-only; records never cross boundaries. `Future` comes
 //! from the Rust 2024 prelude.
 
+pub mod p2_records;
+pub mod p3_records;
+pub mod p4_records;
 pub mod records;
+
+pub use p2_records::{
+    AdvisoryHitRecord, AdvisoryRetractionRecord, CampaignDeltaRecord, CampaignEngagementRecord,
+    CampaignRecord, CampaignSignoffRecord, CampaignSnapshotRecord, FindingMentionRecord,
+    LeaderLeaseRecord, NotificationRuleRecord, OutboxEventRecord, PublishDestinationRecord,
+    RemoteWriteJournalRecord, SchedulerCursorRecord, SyncScheduleRecord,
+};
+pub use p3_records::{
+    ClearanceRecord, GovApprovalRecord, GovPolicyEntryRecord, GovProposalRecord, HaltEventRecord,
+    LegalSignoffRecord, LegalTemplateRecord, ResumeAuthRecord, SimulationEventRecord,
+    SimulationRunRecord,
+};
+pub use p4_records::{
+    AgentCertRevocationRecord, AgentEnrollmentTokenRecord, AgentRecord, AgentTelemetryRecord,
+    ChainTombstoneRecord, CloudPostureResultRecord, CloudSnapshotRecord,
+    CorrelationCheckpointRecord, CorrelationDlqRecord, DataExportJobRecord, DetectionRecord,
+    ErasureRecord, ExpiryCheckpointRecord, IncidentEventRecord, IncidentProjectionRecord,
+    ResponseHaltFenceRecord, ResponseJournalRecord, ResponseOperationRecord, RolloutPlanRecord,
+    UpdateManifestRecord,
+};
 
 pub use corro_model::{AuditDraft, AuditLink, AuditOutcome, ChainHead, EvidenceLink};
 use corro_model::{
-    Blake3Digest, BoundaryId, Digest32, EngagementId, EngagementStatus, FindingId, JobId,
-    PrincipalId, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp,
+    Blake3Digest, BoundaryId, ClaimId, ClaimStatus, Digest32, EngagementId, EngagementStatus,
+    FindingId, JobId, OidcLinkId, PrincipalId, ProjectId, ProjectSnapshotId, RemediationStatus,
+    RetentionClass, RiskAcceptanceId, ScanRunId, SuppressionId, SyncRunId, TriageStatus,
+    UtcTimestamp,
 };
 pub use records::*;
 
@@ -212,6 +237,328 @@ pub enum Write {
         /// Purge time.
         at: UtcTimestamp,
     },
+    /// Transitions a finding's triage status with optimistic concurrency and
+    /// appends an immutable `finding_history` row (INV-37, INV-38).
+    TransitionFindingTriage {
+        /// Finding.
+        finding: FindingId,
+        /// Version the caller read.
+        expected_version: u64,
+        /// New triage status.
+        status: TriageStatus,
+        /// Resulting reopen counter.
+        reopen_count: u32,
+        /// Confirmation signer when transitioning to `confirmed`.
+        confirmed_by: Option<PrincipalId>,
+        /// Confirmation confidence basis points when confirming.
+        confirmed_confidence_bps: Option<u16>,
+        /// Acting principal.
+        actor: PrincipalId,
+        /// History event kind.
+        event_kind: String,
+        /// Canonical JSON detail.
+        detail_jcs: String,
+        /// Timestamp.
+        at: UtcTimestamp,
+    },
+    /// Updates a finding's independent remediation status with optimistic
+    /// concurrency and appends a `finding_history` row (INV-64).
+    SetFindingRemediation {
+        /// Finding.
+        finding: FindingId,
+        /// Version the caller read.
+        expected_version: u64,
+        /// New remediation status.
+        remediation_status: RemediationStatus,
+        /// Acting principal.
+        actor: PrincipalId,
+        /// Canonical JSON detail.
+        detail_jcs: String,
+        /// Timestamp.
+        at: UtcTimestamp,
+    },
+    /// Assigns (or unassigns) a finding with optimistic concurrency and records
+    /// immutable assignment and history rows.
+    AssignFinding {
+        /// Finding.
+        finding: FindingId,
+        /// Version the caller read.
+        expected_version: u64,
+        /// Target assignee (`None` clears assignment).
+        assignee: Option<PrincipalId>,
+        /// Acting principal.
+        actor: PrincipalId,
+        /// Timestamp.
+        at: UtcTimestamp,
+    },
+    /// Appends an immutable comment on a finding.
+    AddFindingComment(FindingCommentRecord),
+    /// Appends an immutable re-test record and optionally transitions triage
+    /// atomically under optimistic concurrency (INV-40, R-4, R-5).
+    RecordFindingRetest {
+        /// Re-test record.
+        retest: FindingRetestRecord,
+        /// Version the caller read.
+        expected_version: u64,
+        /// Optional triage transition triggered by the re-test.
+        new_triage_status: Option<TriageStatus>,
+        /// Optional updated reopen counter.
+        new_reopen_count: Option<u32>,
+        /// Optional confirmation signer when confirming/reopening via proof gate.
+        confirmed_by: Option<PrincipalId>,
+        /// Optional confirmation confidence basis points.
+        confirmed_confidence_bps: Option<u16>,
+        /// Canonical JSON detail for the history entry.
+        detail_jcs: String,
+    },
+    /// Links an exact `(issuer, subject)` OIDC identity to a principal (INV-90, P1.3).
+    PutOidcLink(OidcLinkRecord),
+    /// Revokes an existing OIDC identity link (P1.3).
+    RevokeOidcLink {
+        /// Link identifier.
+        id: OidcLinkId,
+        /// Revocation timestamp.
+        at: UtcTimestamp,
+    },
+    /// Adds or updates a boundary membership record (P1.3).
+    PutMembership(BoundaryMembershipRecord),
+    /// Appends a signed synchronization event to the boundary chain (P1.4).
+    AppendSyncEvent {
+        /// Expected current head (`None` for empty chain).
+        expected_head: Option<ChainHead>,
+        /// Verified signed event extending `expected_head`.
+        event: SyncEventRecord,
+    },
+    /// Records or advances a peer synchronization cursor (P1.4).
+    UpsertSyncCursor(SyncCursorRecord),
+    /// Creates a long-lived project (P1.5, INV-33).
+    PutProject(ProjectRecord),
+    /// Creates a quality profile (P1.5).
+    PutQualityProfile(QualityProfileRecord),
+    /// Records an immutable project snapshot and its measures (P1.5).
+    PutProjectSnapshot {
+        /// Immutable snapshot header.
+        snapshot: ProjectSnapshotRecord,
+        /// Attached metric rows.
+        measures: Vec<QualityMeasureRecord>,
+    },
+    /// Records redacted secret fingerprints (INV-31, P1.5).
+    PutSecretFingerprints(Vec<SecretFingerprintRecord>),
+    /// Records SPDX licence findings for a scan run (P1.5).
+    PutLicenceFindings(Vec<LicenceFindingRecord>),
+    /// Records external SBOM import provenance (P1.5).
+    PutSbomImport(SbomImportRecord),
+    /// Creates a keep-and-flag suppression (INV-32, P1.5).
+    PutFindingSuppression(FindingSuppressionRecord),
+    /// Revokes an existing suppression (P1.5).
+    RevokeFindingSuppression {
+        /// Suppression identifier.
+        id: SuppressionId,
+        /// Revocation timestamp.
+        at: UtcTimestamp,
+    },
+    /// Appends a reachability verdict (P1.6, INV-26..27).
+    PutReachabilityVerdict(ReachabilityVerdictRecord),
+    /// Stores or refreshes a reachability cache entry keyed by full input digest (P1.6).
+    PutReachabilityCache(ReachabilityCacheRecord),
+    /// Inserts a newly proposed bounded claim (P1.7, INV-42).
+    PutClaim(ClaimRecord),
+    /// Appends a claim verdict and updates claim status atomically (P1.7, INV-43..44).
+    RecordClaimVerdict {
+        /// Verdict record.
+        verdict: ClaimVerdictRecord,
+        /// Expected current status before transition.
+        expected_status: ClaimStatus,
+    },
+    /// Appends an audited confidence-bar change (P1.7, INV-44).
+    PutConfidenceBarAudit(ConfidenceBarAuditRecord),
+    /// Upserts anchored SLA state (P1.8, INV-61..63).
+    UpsertSlaState(SlaStateRecord),
+    /// Inserts a human-owned self-expiring risk acceptance (P1.8, INV-64).
+    PutRiskAcceptance(RiskAcceptanceRecord),
+    /// Marks a risk acceptance expired (P1.8, INV-64).
+    MarkRiskAcceptanceExpired {
+        /// Risk acceptance identifier.
+        id: RiskAcceptanceId,
+        /// Timestamp when expiry was reconciled.
+        at: UtcTimestamp,
+    },
+    /// Records a rendered deterministic report (P1.8, INV-53..54).
+    PutRenderedReport(RenderedReportRecord),
+    /// Records a verified signed advisory retraction (P2.1, INV-19).
+    PutAdvisoryRetraction(AdvisoryRetractionRecord),
+    /// Upserts an advisory hit isolated from finding records (P2.1, C4).
+    UpsertAdvisoryHit(AdvisoryHitRecord),
+    /// Upserts an advisory sync schedule (P2.1).
+    UpsertSyncSchedule(SyncScheduleRecord),
+    /// Creates or updates a re-test campaign (P2.2, C13).
+    PutCampaign(CampaignRecord),
+    /// Links an engagement (`baseline` or `retest`) to a campaign (P2.2, INV-55).
+    PutCampaignEngagement(CampaignEngagementRecord),
+    /// Seals an immutable campaign snapshot (P2.2, INV-56).
+    PutCampaignSnapshot(CampaignSnapshotRecord),
+    /// Stores a comparable-coverage campaign delta (P2.2, INV-57).
+    PutCampaignDelta(CampaignDeltaRecord),
+    /// Records or supersedes a governed campaign sign-off (P2.2, INV-58).
+    PutCampaignSignoff(CampaignSignoffRecord),
+    /// Replaces an in-force campaign sign-off on reopen (P2.2, INV-58).
+    MarkCampaignSignoffReplaced {
+        /// Sign-off identifier being superseded.
+        id: corro_model::CampaignSignoffId,
+    },
+    /// Inserts a bounded human-only finding mention (P2.3, INV-41).
+    PutFindingMention(FindingMentionRecord),
+    /// Enqueues a transactional outbox event atomically (P2.3, INV-85..86).
+    EnqueueOutboxEvent(OutboxEventRecord),
+    /// Updates an outbox event delivery state (P2.3).
+    UpdateOutboxEventState {
+        /// Outbox event identifier.
+        id: corro_model::OutboxEventId,
+        /// Next state.
+        state: corro_model::OutboxState,
+        /// Attempt count.
+        attempts: u32,
+        /// Next retry time.
+        next_attempt_at: UtcTimestamp,
+        /// Optional error text.
+        last_error: Option<String>,
+        /// Delivery timestamp.
+        delivered_at: Option<UtcTimestamp>,
+    },
+    /// Upserts a notification rule (P2.3, INV-86).
+    PutNotificationRule(NotificationRuleRecord),
+    /// Creates or updates a reviewed publish destination (P2.3, INV-88).
+    PutPublishDestination(PublishDestinationRecord),
+    /// Upserts a durable remote-write journal row (P2.3, INV-87).
+    PutRemoteWrite(RemoteWriteJournalRecord),
+    /// Transitions a remote-write journal row state (P2.3, INV-87).
+    UpdateRemoteWriteState {
+        /// Journal row identifier.
+        id: corro_model::RemoteWriteId,
+        /// Next state.
+        state: corro_model::RemoteWriteState,
+        /// Optional confirmed remote reference.
+        remote_ref: Option<String>,
+        /// Attempt count.
+        attempts: u32,
+        /// Optional redacted error.
+        last_error: Option<String>,
+        /// Update timestamp.
+        updated_at: UtcTimestamp,
+    },
+    /// Updates scheduler fairness cursor for the boundary (P2.4, R-9).
+    UpsertSchedulerCursor(SchedulerCursorRecord),
+    /// Asserts the caller holds an unexpired leader lease at `fencing_token`
+    /// (`P2.4`, `INV-105`); otherwise fails with [`StoreError::Fenced`].
+    RequireLeaderFence {
+        /// Lease identifier.
+        lease_name: String,
+        /// Expected holder identity.
+        holder_id: String,
+        /// Expected monotonic fencing token.
+        fencing_token: u64,
+        /// Current timestamp for expiry evaluation.
+        now: UtcTimestamp,
+    },
+    /// Stores an abstract defensive governance policy entry (`P3.1`, `INV-65`).
+    PutGovPolicyEntry(GovPolicyEntryRecord),
+    /// Stores a versioned legal documentation template (`P3.1`, `INV-71`).
+    PutLegalTemplate(LegalTemplateRecord),
+    /// Stores a legal sign-off (`P3.1`, `INV-71`).
+    PutLegalSignoff(LegalSignoffRecord),
+    /// Stores a clearance record (`P3.1`, `INV-69`).
+    PutClearanceRecord(ClearanceRecord),
+    /// Stores a governance proposal (`P3.1`; zero executor attached).
+    PutGovProposal(GovProposalRecord),
+    /// Updates a governance proposal evaluation outcome.
+    UpdateGovProposalStatus {
+        /// Proposal identifier.
+        id: corro_model::GovProposalId,
+        /// Resulting lifecycle status.
+        status: corro_model::ProposalStatus,
+        /// Optional deterministic refusal code.
+        refusal_code: Option<String>,
+        /// Optional sealed approval evidence link seq (`INV-70`).
+        approval_evidence_seq: Option<u64>,
+    },
+    /// Stores a single-use human governance approval (`P3.1`, `INV-67`).
+    PutGovApproval(GovApprovalRecord),
+    /// Marks a single-use approval consumed.
+    MarkGovApprovalConsumed {
+        /// Approval identifier.
+        id: corro_model::GovApprovalId,
+    },
+    /// Appends a monotonic kill-switch halt event (`P3.1`, `R-7`, `INV-83`).
+    PutHaltEvent(HaltEventRecord),
+    /// Appends a governed monotonic resume authorization (`P3.1`, `R-7`, `INV-83`).
+    PutResumeAuth(ResumeAuthRecord),
+    /// Stores a segregated offline synthetic simulation run (`P3.2`, `R-18`).
+    PutSimulationRun(SimulationRunRecord),
+    /// Clears synthetic capture content after 90 days post-completion while keeping its hash (`P3.3`, `INV-104`).
+    PurgeSimulationCapture {
+        /// Simulation run identifier.
+        id: corro_model::SimulationRunId,
+        /// Purge timestamp.
+        purged_at: UtcTimestamp,
+    },
+    /// Stores a segregated offline synthetic simulation event (`P3.2`, `R-18`).
+    PutSimulationEvent(SimulationEventRecord),
+    /// Stores a one-time hashed agent enrollment token (`P4.1`, `INV-75`).
+    PutAgentEnrollmentToken(AgentEnrollmentTokenRecord),
+    /// Marks a one-time enrollment token consumed by `agent_id` (`P4.1`, `INV-75`).
+    ConsumeAgentEnrollmentToken {
+        /// Token identifier.
+        id: corro_model::EnrollTokenId,
+        /// Enrolling agent ID.
+        agent_id: corro_model::AgentId,
+        /// Consumption timestamp.
+        at: UtcTimestamp,
+    },
+    /// Inserts or updates a fleet agent record (`P4.1`, `INV-75`).
+    UpsertAgent(AgentRecord),
+    /// Records an agent certificate revocation and sets agent status to `revoked` (`P4.1`, `INV-75`).
+    RevokeAgentCert(AgentCertRevocationRecord),
+    /// Appends a signed canonical telemetry record (`P4.1`, `INV-76`).
+    PutAgentTelemetry(AgentTelemetryRecord),
+    /// Stores a signed update manifest (`P4.1`, `INV-77`).
+    PutUpdateManifest(UpdateManifestRecord),
+    /// Inserts or updates a canary rollout plan (`P4.1`, `INV-77`).
+    UpsertRolloutPlan(RolloutPlanRecord),
+    /// Stores a custody-sealed detection record (`P4.2`, `INV-78`).
+    PutDetection(DetectionRecord),
+    /// Upserts a deterministic correlation checkpoint (`P4.2`, `INV-79`).
+    UpsertCorrelationCheckpoint(CorrelationCheckpointRecord),
+    /// Records a poison-pill detection in the DLQ (`P4.2`, `INV-80`).
+    PutCorrelationDlq(CorrelationDlqRecord),
+    /// Upserts an event-sourced incident projection (`P4.2`, `C18`).
+    UpsertIncidentProjection(IncidentProjectionRecord),
+    /// Appends an immutable incident event (`P4.2`, `C18`).
+    PutIncidentEvent(IncidentEventRecord),
+    /// Inserts or updates a governed defensive response operation (`P4.3`, `C19`).
+    UpsertResponseOperation(ResponseOperationRecord),
+    /// Appends a durable response journal entry (`P4.3`, `INV-82`).
+    PutResponseJournal(ResponseJournalRecord),
+    /// Appends a monotonic response halt fence entry (`P4.3`, `INV-83`).
+    PutResponseHaltFence(ResponseHaltFenceRecord),
+    /// Stores a read-only cloud posture snapshot (`P4.4`, `C20`).
+    PutCloudSnapshot(CloudSnapshotRecord),
+    /// Stores a deterministic cloud posture evaluation result (`P4.4`, `INV-84`).
+    PutCloudPostureResult(CloudPostureResultRecord),
+    /// Inserts or updates a projection-only erasure record (`P4.5`, `INV-92`).
+    UpsertErasureRecord(ErasureRecord),
+    /// Erases permitted derived projection rows for `subject_id` (NEVER touches `evidence_link` or `audit_link`, `INV-92`).
+    EraseDerivedProjections {
+        /// Subject kind (`finding` or `engagement`).
+        subject_kind: String,
+        /// Subject identifier.
+        subject_id: String,
+    },
+    /// Records a governed data export job (`P4.5`, `C24`).
+    PutDataExportJob(DataExportJobRecord),
+    /// Records a signed whole-chain expiry tombstone (`P4.5`, `INV-104`).
+    PutChainTombstone(ChainTombstoneRecord),
+    /// Records a signed whole-chain expiry checkpoint (`P4.5`, `INV-104`).
+    PutExpiryCheckpoint(ExpiryCheckpointRecord),
 }
 
 /// A statement in commit order.
@@ -590,6 +937,46 @@ pub trait Store: Send + Sync {
         finding: &FindingId,
     ) -> impl Future<Output = StoreResult<Option<FindingRecord>>> + Send;
 
+    /// Immutable history events for a finding, ordered by `seq`.
+    fn finding_history(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingHistoryRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Append-only comments for a finding, ordered by `(created_at, id)`.
+    fn finding_comments(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingCommentRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Append-only re-test records for a finding, ordered by `(recorded_at, id)`.
+    fn finding_retests(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingRetestRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Append-only assignment records for a finding, ordered by `seq`.
+    fn finding_assignments(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingAssignmentRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
     /// A run's ranking, items by position.
     fn ranking(
         &self,
@@ -693,6 +1080,707 @@ pub trait Store: Send + Sync {
         &self,
         boundary: &BoundaryId,
     ) -> impl Future<Output = StoreResult<Vec<LegalHoldRecord>>> + Send;
+
+    /// Every credential enrolled in `boundary`, by creation time then fingerprint (P1.3).
+    fn credentials(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<CredentialRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Every OIDC identity link in `boundary`, by creation time then id (P1.3).
+    fn oidc_links(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<OidcLinkRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Active or revoked OIDC identity link matching exact `(issuer, subject)` (INV-90, P1.3).
+    fn oidc_link_by_subject(
+        &self,
+        boundary: &BoundaryId,
+        issuer: &str,
+        subject: &str,
+    ) -> impl Future<Output = StoreResult<Option<OidcLinkRecord>>> + Send {
+        let _ = (boundary, issuer, subject);
+        async { Ok(None) }
+    }
+
+    /// Every boundary membership record, by principal id (P1.3).
+    fn memberships(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<BoundaryMembershipRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Current head of the boundary's signed sync event chain (P1.4).
+    fn sync_head(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Option<ChainHead>>> + Send {
+        let _ = boundary;
+        async { Ok(None) }
+    }
+
+    /// Signed sync events with `seq >= from_seq`, ordered by `seq`, at most `limit` (P1.4).
+    fn sync_events(
+        &self,
+        boundary: &BoundaryId,
+        from_seq: u64,
+        limit: u32,
+    ) -> impl Future<Output = StoreResult<Vec<SyncEventRecord>>> + Send {
+        let _ = (boundary, from_seq, limit);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Synchronization cursor for `peer_id`, if present (P1.4).
+    fn sync_cursor(
+        &self,
+        boundary: &BoundaryId,
+        peer_id: &str,
+    ) -> impl Future<Output = StoreResult<Option<SyncCursorRecord>>> + Send {
+        let _ = (boundary, peer_id);
+        async { Ok(None) }
+    }
+
+    /// Lists long-lived projects in `boundary` (P1.5).
+    fn projects(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ProjectRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Fetches a single project by id (P1.5).
+    fn project(
+        &self,
+        boundary: &BoundaryId,
+        id: &ProjectId,
+    ) -> impl Future<Output = StoreResult<Option<ProjectRecord>>> + Send {
+        let _ = (boundary, id);
+        async { Ok(None) }
+    }
+
+    /// Lists quality profiles in `boundary` (P1.5).
+    fn quality_profiles(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<QualityProfileRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists immutable snapshots for a project, ordered chronologically (P1.5).
+    fn project_snapshots(
+        &self,
+        boundary: &BoundaryId,
+        project: &ProjectId,
+        branch: Option<&str>,
+    ) -> impl Future<Output = StoreResult<Vec<ProjectSnapshotRecord>>> + Send {
+        let _ = (boundary, project, branch);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists quality measures for a snapshot (P1.5).
+    fn quality_measures(
+        &self,
+        boundary: &BoundaryId,
+        snapshot: &ProjectSnapshotId,
+    ) -> impl Future<Output = StoreResult<Vec<QualityMeasureRecord>>> + Send {
+        let _ = (boundary, snapshot);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists redacted secret fingerprints in `boundary` (P1.5, INV-31).
+    fn secret_fingerprints(
+        &self,
+        boundary: &BoundaryId,
+        project: Option<&ProjectId>,
+    ) -> impl Future<Output = StoreResult<Vec<SecretFingerprintRecord>>> + Send {
+        let _ = (boundary, project);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists licence findings for a scan run (P1.5).
+    fn licence_findings(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> impl Future<Output = StoreResult<Vec<LicenceFindingRecord>>> + Send {
+        let _ = (boundary, scan_run);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists external SBOM imports in `boundary` (P1.5).
+    fn sbom_imports(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<SbomImportRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists suppressions for a finding (P1.5, INV-32).
+    fn finding_suppressions(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingSuppressionRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists all active (unrevoked) suppressions in `boundary` (P1.5).
+    fn active_suppressions(
+        &self,
+        boundary: &BoundaryId,
+        now: UtcTimestamp,
+    ) -> impl Future<Output = StoreResult<Vec<FindingSuppressionRecord>>> + Send {
+        let _ = (boundary, now);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists append-only reachability verdicts for a finding (P1.6).
+    fn reachability_verdicts(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<ReachabilityVerdictRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Looks up a reachability cache entry by complete key digest (P1.6).
+    fn reachability_cache(
+        &self,
+        boundary: &BoundaryId,
+        cache_key_sha256: &Digest32,
+    ) -> impl Future<Output = StoreResult<Option<ReachabilityCacheRecord>>> + Send {
+        let _ = (boundary, cache_key_sha256);
+        async { Ok(None) }
+    }
+
+    /// Lists claims for an engagement (P1.7).
+    fn claims(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<ClaimRecord>>> + Send {
+        let _ = (boundary, engagement);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Fetches a single claim by id (P1.7).
+    fn get_claim(
+        &self,
+        boundary: &BoundaryId,
+        id: &ClaimId,
+    ) -> impl Future<Output = StoreResult<Option<ClaimRecord>>> + Send {
+        let _ = (boundary, id);
+        async { Ok(None) }
+    }
+
+    /// Lists append-only verdicts for a claim (P1.7).
+    fn claim_verdicts(
+        &self,
+        boundary: &BoundaryId,
+        claim: &ClaimId,
+    ) -> impl Future<Output = StoreResult<Vec<ClaimVerdictRecord>>> + Send {
+        let _ = (boundary, claim);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists confidence-bar audit entries in `boundary` (P1.7).
+    fn confidence_bar_audits(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ConfidenceBarAuditRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Fetches SLA state for a finding (P1.8).
+    fn sla_state(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Option<SlaStateRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(None) }
+    }
+
+    /// Lists all SLA states in `boundary` (P1.8).
+    fn sla_states(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<SlaStateRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists risk acceptances for a finding, or all active acceptances when `None` (P1.8).
+    fn risk_acceptances(
+        &self,
+        boundary: &BoundaryId,
+        finding: Option<&FindingId>,
+    ) -> impl Future<Output = StoreResult<Vec<RiskAcceptanceRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists rendered reports in `boundary`, optionally scoped to an engagement (P1.8).
+    fn rendered_reports(
+        &self,
+        boundary: &BoundaryId,
+        engagement: Option<&EngagementId>,
+    ) -> impl Future<Output = StoreResult<Vec<RenderedReportRecord>>> + Send {
+        let _ = (boundary, engagement);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists verified advisory retractions (P2.1, INV-19).
+    fn advisory_retractions(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisoryRetractionRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists advisory hits isolated from findings (P2.1, C4).
+    fn advisory_hits(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AdvisoryHitRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists scheduled advisory sync configs (P2.1).
+    fn sync_schedules(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<SyncScheduleRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists re-test campaigns (P2.2, C13).
+    fn campaigns(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<CampaignRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists engagements linked to a campaign (P2.2).
+    fn campaign_engagements(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> impl Future<Output = StoreResult<Vec<CampaignEngagementRecord>>> + Send {
+        let _ = (boundary, campaign);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists immutable snapshots of a campaign (P2.2, INV-56).
+    fn campaign_snapshots(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> impl Future<Output = StoreResult<Vec<CampaignSnapshotRecord>>> + Send {
+        let _ = (boundary, campaign);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists computed deltas of a campaign (P2.2, INV-57).
+    fn campaign_deltas(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> impl Future<Output = StoreResult<Vec<CampaignDeltaRecord>>> + Send {
+        let _ = (boundary, campaign);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists governed sign-offs of a campaign (P2.2, INV-58).
+    fn campaign_signoffs(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> impl Future<Output = StoreResult<Vec<CampaignSignoffRecord>>> + Send {
+        let _ = (boundary, campaign);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists mentions for a finding (P2.3, INV-41).
+    fn finding_mentions(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> impl Future<Output = StoreResult<Vec<FindingMentionRecord>>> + Send {
+        let _ = (boundary, finding);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists outbox events in `boundary` (P2.3, INV-85).
+    fn outbox_events(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<OutboxEventRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists notification rules in `boundary` (P2.3, INV-86).
+    fn notification_rules(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<NotificationRuleRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists reviewed publish destinations in `boundary` (P2.3, INV-88).
+    fn publish_destinations(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<PublishDestinationRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists durable remote-write journal rows in `boundary` (P2.3, INV-87).
+    fn remote_writes(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<RemoteWriteJournalRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Attempts to acquire or renew a leader lease atomically, returning `Some(lease)`
+    /// with incremented monotonic `fencing_token` when acquired or renewed by the same
+    /// holder, or `None` when another holder holds an unexpired lease (`P2.4`, `INV-105`).
+    fn acquire_leader_lease(
+        &self,
+        boundary: &BoundaryId,
+        lease_name: &str,
+        holder_id: &str,
+        ttl_seconds: i64,
+        now: UtcTimestamp,
+    ) -> impl Future<Output = StoreResult<Option<LeaderLeaseRecord>>> + Send {
+        let _ = (boundary, lease_name, holder_id, ttl_seconds, now);
+        async { Ok(None) }
+    }
+
+    /// Reads the scheduler fairness cursor for `boundary` (`P2.4`, `R-9`).
+    fn scheduler_cursor(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Option<SchedulerCursorRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(None) }
+    }
+
+    /// Lists abstract defensive governance policy entries (`P3.1`, `INV-65`).
+    fn gov_policy_entries(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<GovPolicyEntryRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists legal documentation templates (`P3.1`, `INV-71`).
+    fn legal_templates(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<LegalTemplateRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists legal sign-offs (`P3.1`, `INV-71`).
+    fn legal_signoffs(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<LegalSignoffRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists clearance records (`P3.1`).
+    fn clearances(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ClearanceRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists governance proposals (`P3.1`).
+    fn gov_proposals(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<GovProposalRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists single-use approvals for a proposal (`P3.1`, `INV-67`).
+    fn gov_approvals(
+        &self,
+        boundary: &BoundaryId,
+        proposal: &corro_model::GovProposalId,
+    ) -> impl Future<Output = StoreResult<Vec<GovApprovalRecord>>> + Send {
+        let _ = (boundary, proposal);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists monotonic halt events (`P3.1`, `R-7`).
+    fn halt_events(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<HaltEventRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists monotonic resume authorizations (`P3.1`, `R-7`).
+    fn resume_auths(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ResumeAuthRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists segregated offline synthetic simulation runs (`P3.2`, `R-18`).
+    fn simulation_runs(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<SimulationRunRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists synthetic events of a simulation run (`P3.2`, `R-18`).
+    fn simulation_events(
+        &self,
+        boundary: &BoundaryId,
+        run: &corro_model::SimulationRunId,
+    ) -> impl Future<Output = StoreResult<Vec<SimulationEventRecord>>> + Send {
+        let _ = (boundary, run);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Looks up a one-time enrollment token by SHA-256 digest (`P4.1`, `INV-75`).
+    fn agent_enrollment_token_by_hash(
+        &self,
+        boundary: &BoundaryId,
+        token_sha256: &Digest32,
+    ) -> impl Future<Output = StoreResult<Option<AgentEnrollmentTokenRecord>>> + Send {
+        let _ = (boundary, token_sha256);
+        async { Ok(None) }
+    }
+
+    /// Lists enrolled fleet agents (`P4.1`, `INV-75`).
+    fn agents(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AgentRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Gets an enrolled fleet agent by ID (`P4.1`, `INV-75`).
+    fn agent(
+        &self,
+        boundary: &BoundaryId,
+        id: &corro_model::AgentId,
+    ) -> impl Future<Output = StoreResult<Option<AgentRecord>>> + Send {
+        let _ = (boundary, id);
+        async { Ok(None) }
+    }
+
+    /// Lists certificate revocations (`P4.1`, `INV-75`).
+    fn agent_revocations(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<AgentCertRevocationRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists signed telemetry envelopes for an agent (`P4.1`, `INV-76`).
+    fn agent_telemetry(
+        &self,
+        boundary: &BoundaryId,
+        agent: &corro_model::AgentId,
+    ) -> impl Future<Output = StoreResult<Vec<AgentTelemetryRecord>>> + Send {
+        let _ = (boundary, agent);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists signed update manifests (`P4.1`, `INV-77`).
+    fn update_manifests(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<UpdateManifestRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists staged canary rollout plans (`P4.1`, `INV-77`).
+    fn rollout_plans(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<RolloutPlanRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists custody-sealed detections for an engagement ordered by `(received_at, id)` (`P4.2`, `INV-79`).
+    fn detections(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<DetectionRecord>>> + Send {
+        let _ = (boundary, engagement);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Gets correlation checkpoint for an engagement (`P4.2`, `INV-79`).
+    fn correlation_checkpoint(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Option<CorrelationCheckpointRecord>>> + Send {
+        let _ = (boundary, engagement);
+        async { Ok(None) }
+    }
+
+    /// Lists correlation dead-letter records for an engagement (`P4.2`, `INV-80`).
+    fn correlation_dlq(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<CorrelationDlqRecord>>> + Send {
+        let _ = (boundary, engagement);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists event-sourced incident projections for an engagement (`P4.2`, `C18`).
+    fn incidents(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> impl Future<Output = StoreResult<Vec<IncidentProjectionRecord>>> + Send {
+        let _ = (boundary, engagement);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists incident events for an incident ordered by `seq` (`P4.2`, `C18`).
+    fn incident_events(
+        &self,
+        boundary: &BoundaryId,
+        incident: &corro_model::IncidentId,
+    ) -> impl Future<Output = StoreResult<Vec<IncidentEventRecord>>> + Send {
+        let _ = (boundary, incident);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists governed defensive response operations (`P4.3`, `C19`).
+    fn response_operations(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ResponseOperationRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists durable journal entries for a response operation ordered by `seq` (`P4.3`, `INV-82`).
+    fn response_journal(
+        &self,
+        boundary: &BoundaryId,
+        operation: &corro_model::ResponseOpId,
+    ) -> impl Future<Output = StoreResult<Vec<ResponseJournalRecord>>> + Send {
+        let _ = (boundary, operation);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists monotonic response halt fence entries ordered by `epoch` (`P4.3`, `INV-83`).
+    fn response_halt_fences(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ResponseHaltFenceRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists read-only cloud posture snapshots (`P4.4`, `C20`).
+    fn cloud_snapshots(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<CloudSnapshotRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists deterministic cloud posture results for a snapshot (`P4.4`, `INV-84`).
+    fn cloud_posture_results(
+        &self,
+        boundary: &BoundaryId,
+        snapshot: &corro_model::CloudSnapshotId,
+    ) -> impl Future<Output = StoreResult<Vec<CloudPostureResultRecord>>> + Send {
+        let _ = (boundary, snapshot);
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists projection-only erasure records (`P4.5`, `INV-92`).
+    fn erasure_records(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ErasureRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists data export jobs (`P4.5`, `C24`).
+    fn data_export_jobs(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<DataExportJobRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists signed whole-chain expiry tombstones (`P4.5`, `INV-104`).
+    fn chain_tombstones(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ChainTombstoneRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Lists signed expiry checkpoints (`P4.5`, `INV-104`).
+    fn expiry_checkpoints(
+        &self,
+        boundary: &BoundaryId,
+    ) -> impl Future<Output = StoreResult<Vec<ExpiryCheckpointRecord>>> + Send {
+        let _ = boundary;
+        async { Ok(Vec::new()) }
+    }
 }
 
 /// The job queue (INV-105): deterministic job ids, leases with fencing tokens.

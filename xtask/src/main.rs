@@ -15,6 +15,7 @@ fn main() -> ExitCode {
         ["migrations-frozen"] => migrations_frozen(),
         ["lint-sources"] => lint_sources(),
         ["schemas"] => schemas(),
+        ["traceability"] => traceability(),
         ["build-plugins", flags @ ..] if flags.iter().all(|flag| *flag == "--dev-key") => {
             build_plugins(xtask::plugins::Options {
                 dev_key: !flags.is_empty(),
@@ -23,12 +24,36 @@ fn main() -> ExitCode {
         ["dist", flags @ ..] => dist(flags),
         ["repro-check", flags @ ..] => repro_check(flags),
         ["retention-digest", path] => retention_digest(Path::new(path)),
+        ["ci-changes", flags @ ..] => ci_changes(flags),
+        ["trust-verify", flags @ ..] => trust_verify(flags),
+        ["package", flags @ ..] => package(flags),
+        ["release-manifest", flags @ ..] => release_manifest(flags),
+        ["verify-package", flags @ ..] => verify_package(flags),
+        ["release-check", flags @ ..] => release_check(flags),
         _ => {
-            eprintln!("usage: cargo xtask <layering|migrations-frozen|lint-sources|schemas>");
+            eprintln!(
+                "usage: cargo xtask <layering|migrations-frozen|lint-sources|schemas|traceability>"
+            );
             eprintln!("       cargo xtask build-plugins [--dev-key]");
-            eprintln!("       cargo xtask dist --target <triple> [--out <dir>] [--no-auditable]");
+            eprintln!(
+                "       cargo xtask dist --target <triple> [--package <name>|--all-products] [--out <dir>] [--no-auditable]"
+            );
             eprintln!("       cargo xtask repro-check --target <triple> [--no-auditable]");
             eprintln!("       cargo xtask retention-digest <policy-file>");
+            eprintln!(
+                "       cargo xtask ci-changes [--base <ref> --head <ref>|--files-file <path>] [--github-output <path>]"
+            );
+            eprintln!("       cargo xtask trust-verify --trusted-keys <path> --plugins-dir <dir>");
+            eprintln!(
+                "       cargo xtask package --version <ver> --target <triple> --bin-dir <dir> --plugins-dir <dir> --trusted-keys <path> --out <dir> [--source-date-epoch <sec>]"
+            );
+            eprintln!(
+                "       cargo xtask release-manifest --dist-dir <dir> --version <ver> --commit <40-hex-sha>"
+            );
+            eprintln!(
+                "       cargo xtask verify-package --dist-dir <dir> --archive <name> [--work-dir <path>]"
+            );
+            eprintln!("       cargo xtask release-check --tag <vX.Y.Z[-pre]>");
             ExitCode::from(2)
         }
     }
@@ -75,9 +100,11 @@ fn dist(flags: &[&str]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match xtask::dist::dist(&root(), &options) {
-        Ok(built) => {
-            println!("{}  {}", built.sha256, built.binary.display());
+    match xtask::dist::dist_all(&root(), &options) {
+        Ok(items) => {
+            for built in items {
+                println!("{}  {}", built.sha256, built.binary.display());
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -218,6 +245,98 @@ fn schemas() -> ExitCode {
         Err(failures) => {
             for failure in &failures {
                 eprintln!("error: {failure}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn traceability() -> ExitCode {
+    match xtask::traceability::check(&root()) {
+        Ok(summary) => {
+            println!("{summary}");
+            ExitCode::SUCCESS
+        }
+        Err(problems) => {
+            for problem in &problems {
+                eprintln!("error: {problem}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn ci_changes(flags: &[&str]) -> ExitCode {
+    match xtask::ci_changes::run_cli(&root(), flags) {
+        Ok(plan) => {
+            println!("{}", plan.to_json());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn trust_verify(flags: &[&str]) -> ExitCode {
+    match xtask::trust_verify::run_cli(flags) {
+        Ok(count) => {
+            println!("trust-verify: valid ({count} active key(s), both plugin bundles verified)");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn package(flags: &[&str]) -> ExitCode {
+    match xtask::package::run_cli(&root(), flags) {
+        Ok(path) => {
+            println!("package: wrote {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn release_manifest(flags: &[&str]) -> ExitCode {
+    match xtask::package::run_manifest_cli(flags) {
+        Ok(path) => {
+            println!("release-manifest: wrote {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn verify_package(flags: &[&str]) -> ExitCode {
+    match xtask::verify_package::run_cli(flags) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn release_check(flags: &[&str]) -> ExitCode {
+    match xtask::release_check::run_cli(&root(), flags) {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(problems) => {
+            for problem in &problems {
+                eprintln!("error: {problem}");
             }
             ExitCode::from(1)
         }

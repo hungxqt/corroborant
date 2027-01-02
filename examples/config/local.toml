@@ -1,0 +1,26 @@
+# Corroborant local offline configuration example (`corro --config examples/config/local.toml config check`).
+# Omit `data_dir` to use the platform default directory, or set an absolute path.
+# data_dir = "/var/lib/corroborant"
+
+[gate]
+skew_seconds = 0
+
+[sandbox]
+fuel = 100000000000
+memory_bytes = 1073741824
+wall_clock_ms = 300000
+output_bytes = 67108864
+
+[retention]
+raw_output = "P30D"
+tool_log = "P30D"
+raw_output_server = "P90D"
+tool_log_server = "P90D"
+finding_history = "P730D"
+custody = "P2555D"
+operational_log = "P30D"
+
+[confidence]
+standard_bps = 7500
+proof_bps = 9500
+deterministic_bps = 9900

@@ -29,9 +29,16 @@ each claim rests on sealed, reproducible evidence inside an authorised scope and
   exported Ed25519 anchors (`corro evidence anchor` / `verify`) and per-boundary append-only
   audit chains (`corro audit verify`). Tamper detection emits a non-suppressible `CRITICAL:`
   warning and exits with code `6`.
-- **Retention Governance**: Class-level retention floors, Administrator-signed overrides
-  (`corro.retention-policy.v1`), and fail-closed legal-hold protection (custody content is never
-  purged).
+- **Retention & Data Governance**: Class-level retention floors, Administrator-signed overrides
+  (`corro.retention-policy.v1`), fail-closed legal holds, deterministic subject exports,
+  projection-only erasure (never altering evidence or audit chains), and 7-year whole-chain expiry
+  via signed tombstones and checkpoints.
+- **Self-Hosted Team Server & Defensive Fleet Operations**: Optional `corro-server`
+  (PostgreSQL Row-Level Security, OIDC/Ed25519 auth, signed sync, advisory CSAF/OpenVEX,
+  re-test campaigns, transactional outbox, offline synthetic simulation) and `corro-agent`
+  (mTLS gRPC via `tonic` + `rustls`, one-time enrollment, revocation, canary rollouts with
+  auto-halt, event-sourced incident correlation, governed reversible fixture responses, and
+  read-only allowlisted cloud posture evaluation).
 
 ## Quickstart
 
@@ -93,18 +100,22 @@ Run `corro exit-codes` for the tab-separated contract table (see
 
 | Crate | Role |
 | --- | --- |
-| `corro` | Main CLI binary wiring handlers, config, store, pipeline and plugin host |
-| `corro-kernel` | Authentication, Cedar authorisation, AUP, engagements, scope, windows, RoE, gate (`Permit<A>`), evidence & audit custody |
+| `corro` | Main CLI binary wiring handlers, config, store, pipeline, plugin host, MCP stdio host, and IDE SARIF server |
+| `corro-server` | Optional self-hosted team HTTP/JSON API (`axum`/`tower`/`sqlx`), mTLS gRPC fleet service (`tonic`), OIDC/Ed25519 auth, signed sync, and static Web UI host |
+| `corro-agent` | Defensive fleet runtime agent (`tonic` + `rustls` mTLS), one-time enrollment, signed canonical telemetry, health beacons, and downgrade-proof update verification |
+| `corro-kernel` | Authentication, Cedar authorisation, AUP, engagements, projects, scope, windows, RoE, gate (`Permit<A>`), claims, reachability verdicts, SLA, reports, governance, fleet/incident/response/cloud/erasure rules, evidence & audit custody |
 | `corro-engine-sca` | First-party `wasm32-wasip2` SCA analyzer (`Cargo`, `npm`, `Go`, `PyPI`) |
+| `corro-engine-static` | First-party `wasm32-wasip2` static code quality, IaC, and secret-fingerprinting analyzer |
 | `corro-plugin-host` | Wasmtime component-model sandbox, resource limits, plugin signature & contract verification |
-| `corro-plugin-sdk` | WIT contract and SDK types shared with plugins |
+| `corro-plugin-sdk` | WIT contracts and SDK types shared with plugins |
 | `corro-advisory` | OSV/KEV/EPSS parsers, HTTPS-only sync, version matching, alias dedup and risk ordering |
-| `corro-pipeline` | Single execution path, acquisition, job queue and manifest provenance |
-| `corro-export` | Deterministic CycloneDX 1.7/1.6, SPDX 2.3, SARIF 2.1.0 and canonical JSON writers |
-| `corro-store` / `corro-store-sqlite` | Storage trait contract, conformance suite and forward-only SQLite backend |
-| `corro-config` | Closed `corro.toml` schema, profiles, signed retention policies and purge runner |
+| `corro-pipeline` | Single execution path, acquisition, archive/OCI/SARIF/external-SBOM ingestion, reachability, provenance manifests and job queue |
+| `corro-export` | Deterministic CycloneDX 1.7/1.6, SPDX 2.3/3.0.1, SARIF 2.1.0, HTML/Markdown/JSON reports, SBOM quality scoring and canonical JSON writers |
+| `corro-store` / `corro-store-sqlite` / `corro-store-postgres` | Storage trait contract, conformance suite, SQLite local backend, and PostgreSQL Row-Level Security backend |
+| `corro-config` | Closed `corro.toml` schema, profiles, confidence bars, signed retention policies and purge runner |
 | `corro-model` | Canonical JCS encoding, framed SHA-256, timestamps, durations, PURLs, risk vocabulary and redaction |
-| `xtask` | Layering, source lint, schema validation, plugin builds and reproducible distribution tasks |
+| `web/` | Optional read-only React + TypeScript + Vite console served by `corro-server` |
+| `xtask` | Layering, frozen-migration, source lint, schema, traceability, plugin builds, trust verification and deterministic multi-binary packaging |
 
 ## Pre-built Binaries
 
@@ -118,8 +129,12 @@ Download archives for your platform from [GitHub Releases](https://github.com/hu
 | macOS Intel | `x86_64-apple-darwin` | `corroborant-<ver>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `corroborant-<ver>-x86_64-pc-windows-msvc.zip` |
 
-Each release also includes `SHA256SUMS`, Sigstore/cosign keyless signature bundles (`*.sigstore.json`),
-CycloneDX/SPDX SBOMs, and SLSA v1 build provenance. Verify checksums and signatures before use:
+Each release archive bundles all three product binaries (`corro`, `corro-server`, `corro-agent`),
+both signed WebAssembly analyzer plugins (`corro-engine-sca`, `corro-engine-static`), the read-only
+Web Console assets (`share/corroborant/web/`), `trusted-keys.json`, legal notices, and SBOMs.
+Each release also includes `SHA256SUMS` (covering archives and SBOMs), Sigstore/cosign keyless
+signature bundles (`*.sigstore.json`), and SLSA v1 build provenance. Verify checksums and
+signatures before use:
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -137,23 +152,30 @@ Requires the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.tom
 
 ```sh
 cargo install --locked wasm-tools --version 1.264.0
-cargo build --locked -p corro
+cargo build --locked -p corro -p corro-server -p corro-agent
 cargo xtask build-plugins --dev-key
 cargo test --workspace --locked
 cargo xtask layering
+cargo xtask migrations-frozen
 cargo xtask lint-sources
 cargo xtask schemas
+cargo xtask traceability
 ```
 
 `build-plugins --dev-key` generates a local development signing key and trust root under
-`target/dev-keys/` and installs the signed plugin bundle under `target/plugins/`. Production
-releases are signed offline on hardware tokens (see [`release/README.md`](release/README.md)).
+`target/dev-keys/` and installs both signed plugin bundles (`corro-engine-sca` and
+`corro-engine-static`) under `target/plugins/`. Production releases are signed offline on hardware
+tokens and fail closed in `cargo xtask release-check --tag vX.Y.Z` until enrolled keys and offline
+signatures exist (see [`release/README.md`](release/README.md)).
+
+Scope note: Corroborant is strictly defensive — active exploitation, offensive payload execution,
+credential theft, and detection evasion are excluded.
 
 ## Documentation
 
 - Quickstart: [English](docs/quickstart.en.md) · [Tiếng Việt](docs/quickstart.vi.md)
-- Reference: [CLI](docs/reference/cli.md) · [Exit codes](docs/reference/exit-codes.md) · [Refusal codes](docs/reference/refusal-codes.md) · [Governance handbook](docs/reference/governance-handbook.md)
-- Release & offline signing: [`release/README.md`](release/README.md)
+- Reference: [CLI](docs/reference/cli.md) · [Exit codes](docs/reference/exit-codes.md) · [Refusal codes](docs/reference/refusal-codes.md) · [Governance handbook](docs/reference/governance-handbook.md) · [Operations](docs/reference/operations.md)
+- Release & offline signing: [`release/README.md`](release/README.md) · [CI/CD & packaging](docs/ci-cd.md)
 - Design: [`docs/design/`](docs/design/)
 - Architecture Decisions: [`docs/decisions/`](docs/decisions/)
 

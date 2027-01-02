@@ -1,0 +1,39 @@
+# Corroborant defensive fleet agent deployment template (`corro-agent`).
+# NOTE: `corro-agent` consumes CLI flags and environment variables rather than `corro.toml`.
+# Do NOT pass this file to `corro --config`; use it as a reference template for systemd/containers.
+#
+# Required enrollment environment variable (never pass enrollment tokens on argv):
+#   CORRO_ENROLL_TOKEN=<single-use-token-from-corro-fleet-token>
+#
+# Example enroll command:
+#   corro-agent --state /var/lib/corro-agent/agent-state.json enroll \
+#     --server https://fleet.internal:8443 \
+#     --domain fleet.internal \
+#     --ca-cert /etc/corro-agent/ca.pem \
+#     --client-cert /etc/corro-agent/client.pem \
+#     --client-key /etc/corro-agent/client.key \
+#     --signing-key /var/lib/corro-agent/agent.key \
+#     --cert-serial <hex-serial>
+#
+# Example daemon run command:
+#   corro-agent --state /var/lib/corro-agent/agent-state.json run \
+#     --server https://fleet.internal:8443 \
+#     --domain fleet.internal \
+#     --ca-cert /etc/corro-agent/ca.pem \
+#     --client-cert /etc/corro-agent/client.pem \
+#     --client-key /etc/corro-agent/client.key \
+#     --signing-key /var/lib/corro-agent/agent.key \
+#     --trusted-keys /etc/corro-agent/trusted-update-keys.json \
+#     --daemon --interval-secs 60
+
+[agent]
+state_file = "/var/lib/corro-agent/agent-state.json"
+server = "https://fleet.internal:8443"
+domain = "fleet.internal"
+ca_cert = "/etc/corro-agent/ca.pem"
+client_cert = "/etc/corro-agent/client.pem"
+client_key = "/etc/corro-agent/client.key"
+signing_key = "/var/lib/corro-agent/agent.key"
+trusted_keys = "/etc/corro-agent/trusted-update-keys.json"
+token_env = "CORRO_ENROLL_TOKEN"
+interval_secs = 60

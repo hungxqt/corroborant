@@ -29,14 +29,24 @@ pub const MANIFEST_SCHEMA: &str = "corro.plugin-manifest/v1";
 pub const SIGNATURES_SCHEMA: &str = "corro.plugin-signatures/v1";
 /// The tool family of SCA analyzers (INV-7).
 pub const SCA_TOOL_FAMILY: &str = "sca";
+/// The tool family of static, secret, and IaC analyzers (P1.5).
+pub const STATIC_TOOL_FAMILY: &str = "static";
 /// Largest `manifest.json` or `manifest.sig` read.
 pub const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 /// Largest `component.wasm` read.
 pub const MAX_COMPONENT_BYTES: u64 = 64 << 20;
 
-/// The contract every P0 plugin implements.
+/// The SCA plugin contract.
 pub fn sca_contract() -> String {
     format!("corroborant:sca@{SCA_CONTRACT_VERSION}")
+}
+
+/// The static-analysis plugin contract (P1.5).
+pub fn static_contract() -> String {
+    format!(
+        "corroborant:static-analysis@{}",
+        corro_plugin_sdk::STATIC_CONTRACT_VERSION
+    )
 }
 
 /// Why a bundle was refused. Codes match the stable refusal codes of the plugin step.
@@ -150,13 +160,17 @@ pub fn verify_bundle_bytes(
     }
 
     // 4. The contract and tool family.
-    let contract = sca_contract();
-    if text("contract") != contract {
-        return Err(mismatch(format!("contract is not {contract}")));
-    }
-    if text("tool_family") != SCA_TOOL_FAMILY {
-        return Err(mismatch(format!("tool family is not {SCA_TOOL_FAMILY}")));
-    }
+    let sca = sca_contract();
+    let static_c = static_contract();
+    let (contract, tool_family) = match (text("contract"), text("tool_family")) {
+        (c, f) if c == sca && f == SCA_TOOL_FAMILY => (sca, SCA_TOOL_FAMILY),
+        (c, f) if c == static_c && f == STATIC_TOOL_FAMILY => (static_c, STATIC_TOOL_FAMILY),
+        (c, f) => {
+            return Err(mismatch(format!(
+                "unsupported (contract={c:?}, tool_family={f:?})"
+            )));
+        }
+    };
     if text("name") != bundle {
         return Err(mismatch(
             "manifest name differs from the bundle directory".to_owned(),
@@ -169,7 +183,7 @@ pub fn verify_bundle_bytes(
         name: text("name").to_owned(),
         version: text("version").to_owned(),
         contract,
-        tool_family: SCA_TOOL_FAMILY.to_owned(),
+        tool_family: tool_family.to_owned(),
         component_sha256: actual,
         component,
     })
@@ -435,5 +449,44 @@ mod tests {
         let error = PluginRegistry::load(root.path(), &trusted(&[1])).expect_err("unsigned");
         assert_eq!(error.code(), "plugin-signature-invalid");
         assert!(PluginRegistry::load(&root.path().join("missing"), &trusted(&[1])).is_err());
+    }
+
+    #[test]
+    fn registry_refuses_existing_manifest_sig_with_invalid_signature() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let bundle = root.path().join("corro-engine-sca");
+        fs::create_dir(&bundle).expect("bundle dir");
+        let manifest = manifest();
+        fs::write(bundle.join("manifest.json"), &manifest).expect("write manifest");
+        fs::write(bundle.join("component.wasm"), COMPONENT).expect("write component");
+
+        // Syntactically valid corro.plugin-signatures/v1 with an all-zero Ed25519 signature.
+        let valid_sig = signatures(&manifest, &[1]);
+        let mut zero_sig: Value = serde_json::from_slice(&valid_sig).expect("json");
+        zero_sig["signatures"][0]["signature"] = json!("00".repeat(64));
+        fs::write(
+            bundle.join("manifest.sig"),
+            serde_json::to_vec(&zero_sig).expect("serialize"),
+        )
+        .expect("write zero sig");
+        let err = PluginRegistry::load(root.path(), &trusted(&[1])).expect_err("zero sig refused");
+        assert_eq!(err.code(), "plugin-signature-invalid");
+
+        // Flipped single byte inside the Ed25519 signature hex.
+        let mut flipped: Value = serde_json::from_slice(&valid_sig).expect("json");
+        let orig = flipped["signatures"][0]["signature"]
+            .as_str()
+            .expect("sig str")
+            .to_owned();
+        let replacement = if orig.starts_with('0') { "1" } else { "0" };
+        flipped["signatures"][0]["signature"] = json!(format!("{replacement}{}", &orig[1..]));
+        fs::write(
+            bundle.join("manifest.sig"),
+            serde_json::to_vec(&flipped).expect("serialize"),
+        )
+        .expect("write flipped sig");
+        let err =
+            PluginRegistry::load(root.path(), &trusted(&[1])).expect_err("flipped sig refused");
+        assert_eq!(err.code(), "plugin-signature-invalid");
     }
 }

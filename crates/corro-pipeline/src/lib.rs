@@ -13,9 +13,13 @@ pub mod acquire;
 pub mod analyzer;
 pub mod coverage;
 pub mod documents;
+pub mod inventory_ext;
 pub mod job;
+pub mod provenance;
+pub mod reachability;
 pub mod report;
 mod run;
+pub mod simulation;
 
 pub use analyzer::{AnalysisOutput, Analyzer, AnalyzerError, ProducerInfo, SandboxLimits};
 pub use job::{

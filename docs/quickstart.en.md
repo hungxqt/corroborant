@@ -1,6 +1,6 @@
-# Corroborant P0 Quickstart (English)
+# Corroborant Quickstart (English)
 
-Corroborant P0 provides a local governance kernel, a WebAssembly-sandboxed software-composition
+Corroborant provides a local governance kernel, a WebAssembly-sandboxed software-composition
 analyzer (`crates.io`, `npm`, `Go`, `PyPI`), deterministic SBOM export (CycloneDX 1.7/1.6 and
 SPDX 2.3), advisory matching (OSV, KEV, EPSS), risk ordering (`corro.risk-order` v1), and
 tamper-evident evidence and audit chains.
@@ -14,12 +14,13 @@ tamper-evident evidence and audit chains.
 ## 1. Build the CLI and the dev plugin bundle
 
 ```sh
-cargo build --locked -p corro
+cargo build --locked -p corro -p corro-server -p corro-agent
 cargo xtask build-plugins --dev-key
 ```
 
 `build-plugins --dev-key` creates a local development signing key and trust root under
-`target/dev-keys/` and installs the signed plugin bundle under `target/plugins/`.
+`target/dev-keys/` and installs both signed plugin bundles (`corro-engine-sca` and
+`corro-engine-static`) under `target/plugins/`.
 
 For production releases, build without `--dev-key` and sign the printed digest offline on your
 hardware token (see [`release/README.md`](../release/README.md)).
@@ -109,4 +110,6 @@ corro retention run
 
 Durations at or above each class floor are always accepted. Shortening below a floor requires a
 policy signed by an enrolled Administrator credential under domain `corro.retention-policy.v1`.
-Custody content is never purged in P0.
+Custody content is never purged by routine retention runs. Whole-chain expiry requires 7+ years
+past every link via signed tombstones and checkpoints (`corro governance expire-chain`). For
+ready-to-use configuration templates see `examples/config/*.toml`.

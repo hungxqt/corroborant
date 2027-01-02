@@ -42,26 +42,51 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          prefix-key: v1-fuzz
+          shared-key: fuzz-nightly
           workspaces: fuzz
-          shared-key: fuzz
-      - run: command -v cargo-fuzz >/dev/null 2>&1 || cargo install --locked cargo-fuzz --version 0.13.2
+          # Only one matrix shard writes the shared cache to prevent 13-way save contention.
+          save-if: ${{ matrix.target == 'canon_decode' }}
+          tools: cargo-fuzz@0.13.2
       - name: Run fuzz target for >= 1 hour
         working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          cargo fuzz run "${{ matrix.target }}" "corpus/${{ matrix.target }}" -- \
-            -max_total_time="${FUZZ_SECONDS}" \
+          cargo fuzz run "$TARGET" "corpus/$TARGET" -- \
+            -max_total_time="$FUZZ_SECONDS" \
             -rss_limit_mb=2048 \
             -max_len=65536 \
             -artifact_prefix=artifacts/
       - name: Upload crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
+          name: fuzz-artifacts-${{ matrix.target }}-${{ github.run_id }}
           path: fuzz/artifacts
+          retention-days: 14
+
+  fuzz-summary:
+    if: always()
+    needs: [fuzz]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize fuzz-nightly status
+        env:
+          FUZZ_RESULT: ${{ needs.fuzz.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Fuzz Nightly Summary"
+            echo ""
+            echo "- **Targets:** 13 × ${FUZZ_SECONDS}s"
+            echo "- **Matrix Result:** \`$FUZZ_RESULT\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+          test "$FUZZ_RESULT" = "success"

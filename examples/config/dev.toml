@@ -1,0 +1,20 @@
+# Corroborant developer workstation configuration example.
+# Fast local iteration with table output and conservative medium threshold.
+
+[gate]
+skew_seconds = 5
+
+[sandbox]
+fuel = 100000000000
+memory_bytes = 1073741824
+wall_clock_ms = 120000
+output_bytes = 67108864
+
+[advisory.osv]
+url = "https://storage.googleapis.com/osv-vulnerabilities"
+ecosystems = ["cargo", "npm", "golang", "pypi"]
+
+[profiles.dev]
+fail_at = "high"
+strict_coverage = false
+format = "table"

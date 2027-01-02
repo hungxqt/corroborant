@@ -288,15 +288,17 @@ impl EngagementPolicy {
         })
     }
 
-    /// The policy of `engagement new --local-quickstart`: the canonical target
-    /// directory in scope, the window open from `now` (deliberately), SCA only,
-    /// and the usual build and VCS directories excluded.
-    pub fn local_quickstart(target: &str, now: UtcTimestamp) -> Result<Self, PolicyError> {
+    /// The policy of `engagement new --local-quickstart` with an explicit slug.
+    pub fn local_quickstart_with_slug(
+        slug: &str,
+        target: &str,
+        now: UtcTimestamp,
+    ) -> Result<Self, PolicyError> {
         let mut entry = Map::new();
         entry.insert("repository".to_owned(), Value::String(target.to_owned()));
         let value = serde_json::json!({
             "schema": SCHEMA,
-            "slug": "local-quickstart",
+            "slug": slug,
             "name": "Local quickstart",
             "window": {"start": now.to_string(), "end": "open"},
             "scope": {"allow": [Value::Object(entry)], "deny": []},
@@ -304,6 +306,13 @@ impl EngagementPolicy {
             "scan": {"exclude": [".git", "node_modules", "target"]},
         });
         Self::from_json_value(value)
+    }
+
+    /// The policy of `engagement new --local-quickstart`: the canonical target
+    /// directory in scope, the window open from `now` (deliberately), SCA only,
+    /// and the usual build and VCS directories excluded.
+    pub fn local_quickstart(target: &str, now: UtcTimestamp) -> Result<Self, PolicyError> {
+        Self::local_quickstart_with_slug("local-quickstart", target, now)
     }
 
     /// Canonical JSON of the policy, as stored.

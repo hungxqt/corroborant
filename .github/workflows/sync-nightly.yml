@@ -23,7 +23,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p corro-advisory --test sync_nightly --locked -- --ignored --nocapture
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          prefix-key: v1-nightly
+          shared-key: sync-nightly
+      - name: Run live advisory sync with bounded transient-network retry
+        shell: bash
+        run: bash scripts/ci/sync_nightly.sh

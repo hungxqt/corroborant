@@ -33,12 +33,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use corro_model::hash::{domains, to_hex};
 use corro_model::{
-    AuditLink, AuditOutcome, Blake3Digest, BoundaryId, ChainHead, Digest32, EngagementId,
-    EvidenceDraft, EvidenceLink, PrincipalId, RetentionClass, UtcTimestamp, sha256,
-    to_canonical_bytes,
+    AuditLink, AuditOutcome, Blake3Digest, BoundaryId, CanonDuration, ChainHead, Digest32,
+    EngagementId, EvidenceDraft, EvidenceLink, PrincipalId, RetentionClass, UtcTimestamp,
+    from_slice_strict, sha256, to_canonical_bytes,
 };
 use corro_store::{
-    Blob, BlobWrite, EvidenceCheckpoint, Store, StoreError, StoreResult, UnitOfWork, Write,
+    Blob, BlobWrite, EvidenceCheckpoint, Role, Store, StoreError, StoreResult, UnitOfWork, Write,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -625,16 +625,153 @@ fn is_fixed_floor_purgeable(class: RetentionClass) -> bool {
     )
 }
 
-fn floor_ends_at(
+const RETENTION_POLICY_SCHEMA: &str = "corro.retention-policy/v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredRetentionRule {
+    class: RetentionClass,
+    duration: CanonDuration,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredRetentionPolicy {
+    schema: String,
+    boundary: BoundaryId,
+    rules: Vec<StoredRetentionRule>,
+    issued_at: UtcTimestamp,
+    expires_at: Option<UtcTimestamp>,
+    signer: String,
+    signature: String,
+}
+
+#[derive(Serialize)]
+struct RetentionPolicyPayload<'a> {
+    schema: &'a str,
+    boundary: &'a BoundaryId,
+    rules: &'a [StoredRetentionRule],
+    issued_at: UtcTimestamp,
+    expires_at: Option<UtcTimestamp>,
+    signer: &'a str,
+}
+
+/// Computes the effective retention duration (in seconds) for a purgeable class
+/// by taking the minimum of the 30-day default floor and any valid, signed
+/// Administrator retention policy in `boundary`.
+///
+/// Always fails closed to [`P0_FIXED_FLOOR_SECONDS`] when no valid policy
+/// applies or when a policy row is corrupted, expired, revoked or unauthorized.
+/// Custody content is never shortened or purged in P0.
+async fn effective_floor_seconds<S: Store>(
+    store: &S,
+    boundary: &BoundaryId,
+    class: RetentionClass,
+    at: UtcTimestamp,
+    historical: bool,
+) -> StoreResult<i64> {
+    let mut effective = P0_FIXED_FLOOR_SECONDS;
+    if !is_fixed_floor_purgeable(class) {
+        return Ok(effective);
+    }
+    let policies = store.retention_policies(boundary).await?;
+    for record in policies {
+        if historical && record.loaded_at > at {
+            continue;
+        }
+        if sha256(record.policy_jcs.as_bytes()) != record.sha256 {
+            continue;
+        }
+        let Ok(policy) = from_slice_strict::<StoredRetentionPolicy>(record.policy_jcs.as_bytes())
+        else {
+            continue;
+        };
+        if policy.schema != RETENTION_POLICY_SCHEMA || policy.boundary != *boundary {
+            continue;
+        }
+        if policy.rules.is_empty() {
+            continue;
+        }
+        if let Some(expires_at) = policy.expires_at
+            && at > expires_at
+        {
+            continue;
+        }
+        let mut rules_ok = true;
+        let mut prev: Option<RetentionClass> = None;
+        for rule in &policy.rules {
+            if rule.class == RetentionClass::Custody
+                || rule.duration.seconds() == 0
+                || rule.reason.trim().is_empty()
+                || prev.is_some_and(|p| rule.class <= p)
+            {
+                rules_ok = false;
+                break;
+            }
+            prev = Some(rule.class);
+        }
+        if !rules_ok {
+            continue;
+        }
+        let Some(public_key) = signer_key(&policy.signer) else {
+            continue;
+        };
+        let Some(signature) = decode_hex_64(&policy.signature) else {
+            continue;
+        };
+        let Ok(payload) = to_canonical_bytes(&RetentionPolicyPayload {
+            schema: &policy.schema,
+            boundary: &policy.boundary,
+            rules: &policy.rules,
+            issued_at: policy.issued_at,
+            expires_at: policy.expires_at,
+            signer: &policy.signer,
+        }) else {
+            continue;
+        };
+        if !verify_signature(&public_key, domains::RETENTION_POLICY, &payload, &signature) {
+            continue;
+        }
+        let Some(credential) = store.credential(boundary, &sha256(&public_key)).await? else {
+            continue;
+        };
+        let cred_valid = if historical {
+            credential.revoked_at.is_none_or(|rev| rev > at)
+        } else {
+            credential.revoked_at.is_none()
+        };
+        if !cred_valid {
+            continue;
+        }
+        let roles = store.role_bindings(boundary, &credential.principal).await?;
+        if !roles.contains(&Role::Administrator) {
+            continue;
+        }
+        for rule in policy.rules {
+            if rule.class == class
+                && let Ok(secs) = i64::try_from(rule.duration.seconds())
+                && secs >= 1
+                && secs < effective
+            {
+                effective = secs;
+            }
+        }
+    }
+    Ok(effective)
+}
+
+fn floor_ends_at_seconds(
     blake3: &Blake3Digest,
     class: RetentionClass,
     created_at: UtcTimestamp,
+    duration_seconds: i64,
 ) -> Result<UtcTimestamp, PurgeError> {
     if !is_fixed_floor_purgeable(class) {
         return Err(PurgeError::NotPurgeable(*blake3, class));
     }
     created_at
-        .checked_add_seconds(P0_FIXED_FLOOR_SECONDS)
+        .checked_add_seconds(duration_seconds)
         .map_err(|e| StoreError::Integrity(format!("retention floor overflow: {e}")).into())
 }
 
@@ -675,7 +812,9 @@ async fn verify_purged_blob<S: Store>(
     {
         return Ok(Some(EvidenceBreak::PurgeUnauthorised));
     }
-    let Ok(earliest) = blob.created_at.checked_add_seconds(P0_FIXED_FLOOR_SECONDS) else {
+    let effective_seconds =
+        effective_floor_seconds(store, boundary, blob.retention_class, purged_at, true).await?;
+    let Ok(earliest) = blob.created_at.checked_add_seconds(effective_seconds) else {
         return Ok(Some(EvidenceBreak::PurgeUnauthorised));
     };
     if purged_at < earliest {
@@ -1521,7 +1660,14 @@ pub async fn purge_content<S: Store>(
     if !is_fixed_floor_purgeable(blob.retention_class) {
         return Err(PurgeError::NotPurgeable(*blake3, blob.retention_class));
     }
-    let floor = floor_ends_at(blake3, blob.retention_class, blob.created_at)?;
+    let effective_seconds =
+        effective_floor_seconds(store, boundary, blob.retention_class, now, false).await?;
+    let floor = floor_ends_at_seconds(
+        blake3,
+        blob.retention_class,
+        blob.created_at,
+        effective_seconds,
+    )?;
     if now < floor {
         return Err(PurgeError::BeforeFloor {
             blake3: *blake3,
@@ -1545,6 +1691,7 @@ pub async fn purge_content<S: Store>(
             continue;
         }
         let applies = hold.subject_kind == "all"
+            || hold.subject_id == "*"
             || (hold.subject_kind == "boundary" && hold.subject_id == boundary.as_str())
             || (hold.subject_kind == "blob" && hold.subject_id == blake3_text)
             || (hold.subject_kind == "engagement"

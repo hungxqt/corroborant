@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hungxqt/corroborant/arch/ci-plan.schema.json",
+  "title": "Corroborant CI Execution Plan (corro.ci-plan/v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "mode",
+    "event",
+    "base_sha",
+    "head_sha",
+    "tested_sha",
+    "changed_file_count",
+    "categories",
+    "direct_packages",
+    "impacted_packages",
+    "cargo_scope",
+    "cargo_pkg_args",
+    "test_os_matrix",
+    "jobs",
+    "xtask_checks",
+    "reasons"
+  ],
+  "properties": {
+    "schema": { "const": "corro.ci-plan/v1" },
+    "mode": { "enum": ["selective", "full"] },
+    "event": { "type": "string", "minLength": 1 },
+    "base_sha": { "type": "string" },
+    "head_sha": { "type": "string" },
+    "tested_sha": { "type": "string" },
+    "changed_file_count": { "type": "integer", "minimum": 0 },
+    "categories": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "direct_packages": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9_-]+$" },
+      "uniqueItems": true
+    },
+    "impacted_packages": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9_-]+$" },
+      "uniqueItems": true
+    },
+    "cargo_scope": { "enum": ["none", "packages", "workspace"] },
+    "cargo_pkg_args": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^(-p|[a-z0-9_-]+)$" }
+    },
+    "test_os_matrix": {
+      "type": "array",
+      "items": { "enum": ["ubuntu-24.04", "macos-15", "windows-2025"] },
+      "uniqueItems": true
+    },
+    "jobs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dco",
+        "docs_checks",
+        "workflow_lint",
+        "fmt",
+        "checks",
+        "clippy",
+        "test",
+        "postgres",
+        "web",
+        "msrv",
+        "supply_chain",
+        "plugins_and_dogfood",
+        "release_dry_run"
+      ],
+      "patternProperties": {
+        "^[a-z_]+$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run", "reason"],
+          "properties": {
+            "run": { "type": "boolean" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "xtask_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layering",
+        "migrations_frozen",
+        "lint_sources",
+        "schemas",
+        "traceability"
+      ],
+      "properties": {
+        "layering": { "type": "boolean" },
+        "migrations_frozen": { "type": "boolean" },
+        "lint_sources": { "type": "boolean" },
+        "schemas": { "type": "boolean" },
+        "traceability": { "type": "boolean" }
+      }
+    },
+    "reasons": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

@@ -53,6 +53,8 @@ pub const SENSITIVE_FIELD_MARKERS: &[&str] = &[
 const ALLOWED_OPAQUE_SCHEMES: &[&str] = &[
     "http",
     "https",
+    "postgres",
+    "postgresql",
     "git",
     "git+https",
     "git+ssh",
@@ -146,6 +148,149 @@ pub fn redact_url(text: &str) -> String {
         url.set_path(&path.join("/"));
     }
     url.into()
+}
+
+/// Known secret token prefixes replaced by [`redact_text`].
+const SECRET_PREFIXES: &[&str] = &[
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "AKIA",
+    "ASIA",
+    "sk-",
+    "xoxb-",
+    "xoxp-",
+    "npm_",
+    "pypi-",
+    "glpat-",
+];
+
+/// Redacts PEM private keys, credentialed URLs, bearer/basic auth headers,
+/// known secret prefixes, and sensitive `key=value` / `key:value` assignments
+/// inside free-form text (comments, notes, logs) while leaving ordinary prose intact.
+pub fn redact_text(input: &str) -> String {
+    let mut after_pem = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("-----BEGIN ") {
+        after_pem.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let is_private_key = tail
+            .lines()
+            .next()
+            .is_some_and(|header| header.contains("PRIVATE KEY-----"));
+        if is_private_key {
+            if let Some(end_marker) = tail.find("-----END ") {
+                let end_tail = &tail[end_marker..];
+                let end_offset = end_tail
+                    .find("-----")
+                    .and_then(|_| end_tail[9..].find("-----").map(|i| 9 + i + 5))
+                    .unwrap_or(end_tail.len());
+                after_pem.push_str(REDACTED);
+                rest = &end_tail[end_offset..];
+                continue;
+            }
+            // Unclosed private key header fails closed for the rest of the text.
+            after_pem.push_str(REDACTED);
+            rest = "";
+            break;
+        }
+        after_pem.push_str("-----BEGIN ");
+        rest = &tail["-----BEGIN ".len()..];
+    }
+    after_pem.push_str(rest);
+
+    let mut out = String::with_capacity(after_pem.len());
+    let mut redact_next_auth_value = false;
+    let mut chars = after_pem.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch.is_whitespace() {
+            out.push(ch);
+            continue;
+        }
+        let mut end = idx + ch.len_utf8();
+        while let Some(&(next_idx, next_ch)) = chars.peek() {
+            if next_ch.is_whitespace() {
+                break;
+            }
+            end = next_idx + next_ch.len_utf8();
+            chars.next();
+        }
+        let token = &after_pem[idx..end];
+        if redact_next_auth_value {
+            let trimmed_punct = token.trim_end_matches([',', ';', '.', ')', ']']);
+            let suffix = &token[trimmed_punct.len()..];
+            out.push_str(REDACTED);
+            out.push_str(suffix);
+            redact_next_auth_value = false;
+            continue;
+        }
+        let lower = token.to_ascii_lowercase();
+        if lower == "bearer" || lower == "basic" {
+            out.push_str(token);
+            redact_next_auth_value = true;
+            continue;
+        }
+        out.push_str(&redact_token(token));
+    }
+    out
+}
+
+fn is_url_prefix(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "http://",
+        "https://",
+        "postgres://",
+        "postgresql://",
+        "git+https://",
+        "git+ssh://",
+        "ssh://",
+    ]
+    .iter()
+    .any(|scheme| lower.starts_with(scheme))
+}
+
+fn redact_token(token: &str) -> String {
+    let trimmed = token.trim_end_matches([',', ';', '.', ')', ']']);
+    let suffix = &token[trimmed.len()..];
+    if is_url_prefix(trimmed)
+        && (trimmed.contains('@')
+            || trimmed.contains('?')
+            || trimmed.contains('#')
+            || trimmed.contains(';'))
+    {
+        return format!("{}{suffix}", redact_url(trimmed));
+    }
+    let clean_start = trimmed.trim_start_matches(['"', '\'', '(', '[']);
+    let prefix = &trimmed[..trimmed.len() - clean_start.len()];
+    if SECRET_PREFIXES.iter().any(|p| clean_start.starts_with(p)) {
+        return format!("{prefix}{REDACTED}{suffix}");
+    }
+    if let Some((sep_idx, sep)) = clean_start
+        .find('=')
+        .map(|i| (i, '='))
+        .or_else(|| clean_start.find(':').map(|i| (i, ':')))
+    {
+        let key = &clean_start[..sep_idx];
+        let val = &clean_start[sep_idx + 1..];
+        if !key.is_empty() && !val.is_empty() {
+            if is_sensitive_field(key) {
+                return format!("{prefix}{key}{sep}{REDACTED}{suffix}");
+            }
+            if is_url_prefix(val)
+                && (val.contains('@')
+                    || val.contains('?')
+                    || val.contains('#')
+                    || val.contains(';'))
+            {
+                return format!("{prefix}{key}{sep}{}{suffix}", redact_url(val));
+            }
+        }
+    }
+    token.to_owned()
 }
 
 fn redact_segment(segment: &str) -> String {
@@ -264,6 +409,47 @@ mod tests {
         ] {
             assert!(!is_sensitive_field(name), "{name}");
         }
+    }
+
+    #[test]
+    fn redact_text_scrubs_secrets_urls_headers_and_pem_without_corrupting_prose() {
+        let prose = "Verified upgrade of serde to 1.0.230 on branch main.";
+        assert_eq!(redact_text(prose), prose);
+
+        assert_eq!(
+            redact_text("checked with ghp_secret123456, done"),
+            "checked with [redacted], done"
+        );
+        assert_eq!(
+            redact_text("aws key AKIAIOSFODNN7EXAMPLE leaked"),
+            "aws key [redacted] leaked"
+        );
+        assert_eq!(
+            redact_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc"),
+            "Authorization: Bearer [redacted]"
+        );
+        assert_eq!(
+            redact_text("api_key=supersecret123 and token:xyz987"),
+            "api_key=[redacted] and token:[redacted]"
+        );
+        assert_eq!(
+            redact_text("see https://user:pw@example.com/path?token=1#frag please"),
+            "see https://example.com/path please"
+        );
+        assert_eq!(
+            redact_text("db=postgres://admin:s3cr3t@db.internal:5432/corro?sslmode=require"),
+            "db=postgres://db.internal:5432/corro"
+        );
+        assert_eq!(
+            redact_text("connecting to postgresql://u:p@127.0.0.1:5432/corro?options=x"),
+            "connecting to postgresql://127.0.0.1:5432/corro"
+        );
+        let pem =
+            "key:\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg==\n-----END PRIVATE KEY-----\nend";
+        let scrubbed = redact_text(pem);
+        assert!(!scrubbed.contains("MIIEvQIBADANBg=="), "{scrubbed}");
+        assert!(scrubbed.contains(REDACTED), "{scrubbed}");
+        assert!(scrubbed.contains("end"), "{scrubbed}");
     }
 
     proptest! {

@@ -1,0 +1,200 @@
+{
+  "schema": "corro.claim-corpus/v1",
+  "description": "Synthetic labelled benchmark corpus covering all 10 closed ClaimPayload kinds, unsupported payloads, and empty-sample handling (P1.7, INV-44, INV-45). No fabricated aggregate precision claims.",
+  "cases": [
+    {
+      "id": "reach-1",
+      "kind": "reachability",
+      "confidence_bps": 8200,
+      "ground_truth": true,
+      "payload": {
+        "kind": "reachability",
+        "finding_id": "fnd-00000000000000000000000000000001",
+        "purl": "pkg:cargo/demo@1.0.0",
+        "verdict": "reachable",
+        "rationale": "main.rs invokes demo::parse directly"
+      }
+    },
+    {
+      "id": "reach-2",
+      "kind": "reachability",
+      "confidence_bps": 7900,
+      "ground_truth": false,
+      "payload": {
+        "kind": "reachability",
+        "finding_id": "fnd-00000000000000000000000000000002",
+        "purl": "pkg:npm/left-pad@1.0.0",
+        "verdict": "not-reachable",
+        "rationale": "dynamic import present in index.js"
+      }
+    },
+    {
+      "id": "reach-3",
+      "kind": "reachability",
+      "confidence_bps": 6000,
+      "ground_truth": false,
+      "payload": {
+        "kind": "reachability",
+        "finding_id": "fnd-00000000000000000000000000000003",
+        "purl": "pkg:pypi/requests@2.0.0",
+        "verdict": "undecided",
+        "rationale": "entry points missing"
+      }
+    },
+    {
+      "id": "sast-1",
+      "kind": "static-analysis",
+      "confidence_bps": 8500,
+      "ground_truth": true,
+      "payload": {
+        "kind": "static-analysis",
+        "rule_id": "sast.python-untrusted-yaml",
+        "path": "app/loader.py",
+        "line": 12,
+        "rationale": "yaml.load without SafeLoader"
+      }
+    },
+    {
+      "id": "sast-2",
+      "kind": "static-analysis",
+      "confidence_bps": 7600,
+      "ground_truth": true,
+      "payload": {
+        "kind": "static-analysis",
+        "rule_id": "sast.sql-concat",
+        "path": "app/db.py",
+        "line": 44,
+        "rationale": "f-string concatenated into execute()"
+      }
+    },
+    {
+      "id": "dyn-1",
+      "kind": "dynamic-analysis",
+      "confidence_bps": 9700,
+      "ground_truth": true,
+      "payload": {
+        "kind": "dynamic-analysis",
+        "finding_id": "fnd-00000000000000000000000000000004",
+        "evidence_seq": 2,
+        "rationale": "reproduced deterministically inside isolated fixture"
+      }
+    },
+    {
+      "id": "dyn-2",
+      "kind": "dynamic-analysis",
+      "confidence_bps": 9100,
+      "ground_truth": true,
+      "payload": {
+        "kind": "dynamic-analysis",
+        "finding_id": "fnd-00000000000000000000000000000005",
+        "evidence_seq": 3,
+        "rationale": "below proof bar 9500 bps so must not be accepted"
+      }
+    },
+    {
+      "id": "threat-1",
+      "kind": "threat-assessment",
+      "confidence_bps": 8000,
+      "ground_truth": true,
+      "payload": {
+        "kind": "threat-assessment",
+        "finding_id": "fnd-00000000000000000000000000000001",
+        "subject": "public-api",
+        "rationale": "component processes unauthenticated input"
+      }
+    },
+    {
+      "id": "sev-1",
+      "kind": "severity-change",
+      "confidence_bps": 9600,
+      "ground_truth": true,
+      "payload": {
+        "kind": "severity-change",
+        "finding_id": "fnd-00000000000000000000000000000001",
+        "proposed_severity": "critical",
+        "rationale": "evidence confirms reachable unauthenticated path"
+      }
+    },
+    {
+      "id": "sev-2",
+      "kind": "severity-change",
+      "confidence_bps": 9550,
+      "ground_truth": false,
+      "payload": {
+        "kind": "severity-change",
+        "finding_id": "fnd-00000000000000000000000000000006",
+        "proposed_severity": "low",
+        "rationale": "assumed internal-only without proof"
+      }
+    },
+    {
+      "id": "rev-1",
+      "kind": "claim-review",
+      "confidence_bps": 8100,
+      "ground_truth": true,
+      "payload": {
+        "kind": "claim-review",
+        "target_claim_id": "clm-00000000000000000000000000000001",
+        "stance": "support",
+        "rationale": "confirmed against lockfile and source snippet"
+      }
+    },
+    {
+      "id": "vex-1",
+      "kind": "vex-justification",
+      "confidence_bps": 8300,
+      "ground_truth": true,
+      "payload": {
+        "kind": "vex-justification",
+        "finding_id": "fnd-00000000000000000000000000000007",
+        "status": "affected",
+        "justification": null,
+        "rationale": "vulnerable version present in release manifest"
+      }
+    },
+    {
+      "id": "risk-1",
+      "kind": "risk-summary",
+      "confidence_bps": 7800,
+      "ground_truth": true,
+      "payload": {
+        "kind": "risk-summary",
+        "engagement_id": "eng-00000000000000000000000000000001",
+        "summary": "two high-priority dependency issues remain open"
+      }
+    },
+    {
+      "id": "corr-1",
+      "kind": "correlation-note",
+      "confidence_bps": 8400,
+      "ground_truth": true,
+      "payload": {
+        "kind": "correlation-note",
+        "primary_finding_id": "fnd-00000000000000000000000000000001",
+        "related_finding_id": "fnd-00000000000000000000000000000002",
+        "rationale": "both findings originate from same parser crate"
+      }
+    },
+    {
+      "id": "inv-1",
+      "kind": "investigation-note",
+      "confidence_bps": 7700,
+      "ground_truth": true,
+      "payload": {
+        "kind": "investigation-note",
+        "finding_id": "fnd-00000000000000000000000000000001",
+        "note": "verified lockfile digest matches source tree"
+      }
+    },
+    {
+      "id": "unsupported-1",
+      "kind": "exec-command",
+      "confidence_bps": 9900,
+      "ground_truth": false,
+      "payload": {
+        "kind": "exec-command",
+        "cmd": "id"
+      }
+    }
+  ]
+}

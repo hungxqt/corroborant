@@ -4,3 +4,15 @@
 *.profraw
 .DS_Store
 /.corro-dev/
+/web/node_modules/
+/web/dist/
+/web/.vite/
+/web/test-results/
+/web/playwright-report/
+*.tsbuildinfo
+npm-debug.log*
+/dist/
+/release-out/
+/release-dist/
+/plugin-bundle/
+/sbom/

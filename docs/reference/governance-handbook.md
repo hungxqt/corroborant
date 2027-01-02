@@ -1,10 +1,10 @@
-# P0 Governance Handbook
+# Governance Handbook
 
-Maps every Phase P0 invariant (`INV-*`) and architectural rule (`R-*`) to its enforcing crate,
-module, and verification tests. For full invariant definitions see [`docs/design/`](../design/)
-and [`docs/plans/p0-plan.md`](../plans/p0-plan.md).
+Maps core invariants (`INV-*`) and architectural rules (`R-*`) to their enforcing crate,
+module, and verification tests. For the full cross-phase matrix see
+[`docs/reports/traceability.md`](../reports/traceability.md).
 
-## Core invariants enforced in P0
+## Core invariants enforced in the foundation layer
 
 | ID | Summary | Enforced in | Primary tests |
 | --- | --- | --- | --- |
@@ -62,8 +62,8 @@ and [`docs/plans/p0-plan.md`](../plans/p0-plan.md).
 | --- | --- |
 | R-1, R-2, R-6, R-10, R-11, R-16 | Enforced via `corro-model` risk vocabulary, `corro-kernel` boundaries, deterministic ordering, and release-mode perf test (`cargo test -p corro-kernel --release --test evidence -- --ignored`). |
 | R-12 | Typed `clap` CLI with doc-sync tests for `docs/reference/cli.md` and `docs/reference/exit-codes.md`. |
-| R-13 | Shared `corro-store-conformance` suite executed against `corro-store-sqlite`. |
+| R-13 | Shared `corro-store-conformance` suite (`27/27`) executed against `corro-store-sqlite` and `corro-store-postgres`. |
 | R-14 | `arch/layering.toml` forbids engine dependencies outside `corro-plugin-host` / WASM boundary. |
-| R-15 | Decision notes `0001`–`0005` and generated reference tables in `docs/reference/`. |
+| R-15 | Decision notes `0001`–`0008` and generated reference tables in `docs/reference/`. |
 | R-19 | `cargo xtask layering` enforces product binary, config key, and migration budgets. |
 | R-20 | `cargo xtask layering` runs `xtask::migrations::check_backfills` on `-- corro:backfill expires=<ver>`. |

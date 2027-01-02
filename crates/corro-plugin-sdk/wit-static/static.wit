@@ -1,0 +1,65 @@
+package corroborant:static-analysis@0.1.0;
+
+/// Types exchanged between the host and a first-party static, secret, and IaC analyzer.
+interface types {
+    /// One source or configuration file; `path` is relative to the scan root and uses `/`.
+    record input-file {
+        path: string,
+        bytes: list<u8>,
+    }
+
+    /// Analyzer finding category.
+    enum category {
+        sast,
+        secret,
+        iac,
+    }
+
+    /// Severity on the single Corroborant scale.
+    enum severity {
+        critical,
+        high,
+        medium,
+        low,
+    }
+
+    /// One deterministic SAST or IaC finding. Never carries raw secret material.
+    record static-finding {
+        category: category,
+        rule-id: string,
+        severity: severity,
+        path: string,
+        line: u32,
+        message: string,
+        fingerprint-sha256: option<string>,
+        redacted-preview: option<string>,
+    }
+
+    /// Why part of the input could not be analyzed.
+    enum gap-reason {
+        binary-file,
+        resource-limit,
+        unsupported-extension,
+        invalid-utf8,
+    }
+
+    /// Coverage gap emitted for skipped or unparseable files.
+    record coverage-gap {
+        path: string,
+        reason: gap-reason,
+        detail: string,
+    }
+
+    /// Deterministic analyzer output; every list is sorted.
+    record static-output {
+        findings: list<static-finding>,
+        gaps: list<coverage-gap>,
+        files-scanned: u32,
+    }
+}
+
+/// Pure computation over host-provided files. Imports zero network, filesystem, or clock.
+world static-analyzer {
+    use types.{input-file, static-output};
+    export analyze: func(files: list<input-file>) -> result<static-output, string>;
+}

@@ -1505,3 +1505,228 @@ async fn incremental_verification_of_a_long_chain_is_fast() {
         "incremental verification took {elapsed:?}"
     );
 }
+
+#[tokio::test]
+async fn signed_admin_retention_policy_allows_and_verifies_shortened_purge() {
+    use corro_model::CanonDuration;
+    use corro_store::RetentionPolicyRecord;
+    use serde_json::json;
+
+    let w = custody_world().await;
+    let e = engagement(&w);
+    let ten_days = 10 * 86_400_i64;
+    let created = ts(20);
+    let purge_at = ts(20 + ten_days);
+    let link = evidence::seal(
+        &w.store,
+        &w.boundary,
+        &w.operator,
+        &request(&w, "short-ret", "{\"payload\":1}"),
+        created,
+    )
+    .await
+    .unwrap();
+
+    // Without a policy, purging at 10 days is refused (default 30-day floor).
+    let before = evidence::purge_content(
+        &w.store,
+        &w.boundary,
+        &w.operator,
+        &link.content_blake3,
+        &clear_guard(),
+        purge_at,
+    )
+    .await;
+    assert!(matches!(before, Err(PurgeError::BeforeFloor { .. })));
+
+    // Helper to sign and store a retention policy.
+    let sign_policy = |key: &OperatorKey,
+                       class: &str,
+                       duration: CanonDuration,
+                       expires_at: Option<corro_model::UtcTimestamp>| {
+        let signer = format!("ed25519:{}", corro_model::hash::to_hex(&key.public_key()));
+        let rules =
+            json!([{"class": class, "duration": duration.to_string(), "reason": "short test"}]);
+        let payload = corro_model::to_canonical_value_bytes(&json!({
+            "schema": "corro.retention-policy/v1",
+            "boundary": w.boundary,
+            "rules": rules,
+            "issued_at": created,
+            "expires_at": expires_at,
+            "signer": signer,
+        }))
+        .unwrap();
+        let sig = key.sign(domains::RETENTION_POLICY, &payload);
+        let full = json!({
+            "schema": "corro.retention-policy/v1",
+            "boundary": w.boundary,
+            "rules": rules,
+            "issued_at": created,
+            "expires_at": expires_at,
+            "signer": signer,
+            "signature": corro_model::hash::to_hex(&sig),
+        });
+        let jcs_bytes = corro_model::to_canonical_value_bytes(&full).unwrap();
+        let sha = corro_model::sha256(&jcs_bytes);
+        (String::from_utf8(jcs_bytes).unwrap(), sha, sig.to_vec())
+    };
+
+    // Non-administrator policy is ignored (refused with BeforeFloor).
+    let (bob, bob_key) = enroll_second_operator(&w, 99).await;
+    let (bob_jcs, bob_sha, bob_sig) =
+        sign_policy(&bob_key, "raw-output", CanonDuration::from_days(7), None);
+    let bob_audit = AuditBuilder::new(
+        &w.operator,
+        "retention.policy_load",
+        "rtp-bob",
+        AuditOutcome::Recorded,
+        created,
+    )
+    .build();
+    w.store
+        .commit(
+            &w.boundary,
+            UnitOfWork::new().with(Write::PutRetentionPolicy(RetentionPolicyRecord {
+                id: "rtp-bob".into(),
+                policy_jcs: bob_jcs,
+                sha256: bob_sha,
+                signature: bob_sig,
+                approved_by: bob,
+                loaded_at: created,
+            })),
+            bob_audit,
+        )
+        .await
+        .unwrap();
+    let non_admin = evidence::purge_content(
+        &w.store,
+        &w.boundary,
+        &w.operator,
+        &link.content_blake3,
+        &clear_guard(),
+        purge_at,
+    )
+    .await;
+    assert!(matches!(non_admin, Err(PurgeError::BeforeFloor { .. })));
+
+    // Expired Administrator policy is ignored.
+    let (exp_jcs, exp_sha, exp_sig) = sign_policy(
+        &w.operator_key,
+        "raw-output",
+        CanonDuration::from_days(7),
+        Some(ts(20 + 86_400)),
+    );
+    let exp_audit = AuditBuilder::new(
+        &w.operator,
+        "retention.policy_load",
+        "rtp-exp",
+        AuditOutcome::Recorded,
+        created,
+    )
+    .build();
+    w.store
+        .commit(
+            &w.boundary,
+            UnitOfWork::new().with(Write::PutRetentionPolicy(RetentionPolicyRecord {
+                id: "rtp-exp".into(),
+                policy_jcs: exp_jcs,
+                sha256: exp_sha,
+                signature: exp_sig,
+                approved_by: w.operator.clone(),
+                loaded_at: created,
+            })),
+            exp_audit,
+        )
+        .await
+        .unwrap();
+    let expired = evidence::purge_content(
+        &w.store,
+        &w.boundary,
+        &w.operator,
+        &link.content_blake3,
+        &clear_guard(),
+        purge_at,
+    )
+    .await;
+    assert!(matches!(expired, Err(PurgeError::BeforeFloor { .. })));
+
+    // Valid Administrator P7D policy enables purge and keeps chain intact.
+    let (ok_jcs, ok_sha, ok_sig) = sign_policy(
+        &w.operator_key,
+        "raw-output",
+        CanonDuration::from_days(7),
+        None,
+    );
+    let ok_audit = AuditBuilder::new(
+        &w.operator,
+        "retention.policy_load",
+        "rtp-ok",
+        AuditOutcome::Recorded,
+        created,
+    )
+    .build();
+    w.store
+        .commit(
+            &w.boundary,
+            UnitOfWork::new().with(Write::PutRetentionPolicy(RetentionPolicyRecord {
+                id: "rtp-ok".into(),
+                policy_jcs: ok_jcs,
+                sha256: ok_sha,
+                signature: ok_sig,
+                approved_by: w.operator.clone(),
+                loaded_at: created,
+            })),
+            ok_audit,
+        )
+        .await
+        .unwrap();
+
+    // Custody blobs remain non-purgeable even if a policy somehow mentions custody.
+    let custody_link = evidence::seal(
+        &w.store,
+        &w.boundary,
+        &w.operator,
+        &SealRequest {
+            engagement: e.clone(),
+            content: b"custody-bytes".to_vec(),
+            content_type: "application/octet-stream".into(),
+            producer: "test/1".into(),
+            retention_class: RetentionClass::Custody,
+            idempotency_key: "custody-blob".into(),
+        },
+        created,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        evidence::purge_content(
+            &w.store,
+            &w.boundary,
+            &w.operator,
+            &custody_link.content_blake3,
+            &clear_guard(),
+            purge_at,
+        )
+        .await,
+        Err(PurgeError::NotPurgeable(_, RetentionClass::Custody))
+    ));
+
+    evidence::purge_content(
+        &w.store,
+        &w.boundary,
+        &w.operator,
+        &link.content_blake3,
+        &clear_guard(),
+        purge_at,
+    )
+    .await
+    .unwrap();
+    let check = verify(&w, &VerifyOptions::default()).await;
+    assert!(check.intact(), "{check:?}");
+    assert_eq!(check.purged, 1);
+
+    // Deleting the authorizing retention policy causes verification to fail closed.
+    tamper(&w, "DELETE FROM retention_policy WHERE id = 'rtp-ok'").await;
+    let broken = verify(&w, &VerifyOptions::default()).await;
+    assert_eq!(broken.broken, Some((1, EvidenceBreak::PurgeUnauthorised)));
+}

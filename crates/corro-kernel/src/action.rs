@@ -12,7 +12,7 @@ pub trait Action: sealed::KernelActionSeal + Send + Sync + 'static {
     const NAME: &'static str;
 }
 
-/// Software-composition analysis of an acquired target (the only P0 action).
+/// Software-composition analysis of an acquired target.
 #[derive(Debug)]
 pub enum ScaAnalyze {}
 
@@ -20,6 +20,26 @@ impl sealed::KernelActionSeal for ScaAnalyze {}
 
 impl Action for ScaAnalyze {
     const NAME: &'static str = "sca.analyze";
+}
+
+/// First-party static, secret-fingerprinting, and IaC analysis (P1.5).
+#[derive(Debug)]
+pub enum StaticAnalyze {}
+
+impl sealed::KernelActionSeal for StaticAnalyze {}
+
+impl Action for StaticAnalyze {
+    const NAME: &'static str = "static.analyze";
+}
+
+/// Ecosystem-bounded dependency reachability analysis (P1.6).
+#[derive(Debug)]
+pub enum ReachabilityAnalyze {}
+
+impl sealed::KernelActionSeal for ReachabilityAnalyze {}
+
+impl Action for ReachabilityAnalyze {
+    const NAME: &'static str = "reachability.analyze";
 }
 
 /// The tool family of an action name: its prefix before the first `.`.

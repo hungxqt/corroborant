@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use corro_kernel::window::{SkewError, SkewTolerance};
-use corro_model::{CanonDuration, RetentionClass, Severity};
+use corro_model::{CanonDuration, ConfidenceBars, RetentionClass, Severity};
 
 pub use profile::{BuiltinProfile, Profile, ReportFormat};
 pub use purge::{
@@ -122,6 +122,73 @@ pub enum ConfigError {
     /// The requested profile does not exist.
     #[error("unknown profile {0:?}")]
     UnknownProfile(String),
+    /// A `[server]` setting is invalid.
+    #[error("server.{key}: {reason}")]
+    InvalidServer {
+        /// Key under `[server]`.
+        key: &'static str,
+        /// Safe, secret-free reason.
+        reason: &'static str,
+    },
+    /// A `[confidence]` threshold is outside the raise-only basis-point bounds (`INV-44`).
+    #[error("confidence: {0}")]
+    InvalidConfidence(&'static str),
+}
+
+/// Optional self-hosted team server settings (`[server]`, P1.3).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ServerSettings {
+    /// Listen address (`host:port`).
+    pub bind: String,
+    /// Optional PostgreSQL connection URL (prefer `CORRO_DATABASE_URL` env var).
+    pub database_url: Option<String>,
+    /// Maximum HTTP request body size in bytes (1 KiB..=64 MiB).
+    pub max_body_bytes: u64,
+    /// Optional RFC 3161 TSA endpoint URL.
+    pub tsa_url: Option<String>,
+    /// Optional absolute path to built read-only Web UI assets (`web/dist`).
+    pub web_dist_dir: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for ServerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerSettings")
+            .field("bind", &self.bind)
+            .field(
+                "database_url",
+                &self.database_url.as_deref().map(corro_model::redact_url),
+            )
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field(
+                "tsa_url",
+                &self.tsa_url.as_deref().map(corro_model::redact_url),
+            )
+            .field("web_dist_dir", &self.web_dist_dir)
+            .finish()
+    }
+}
+
+impl ServerSettings {
+    /// Default bind address (loopback only).
+    pub const DEFAULT_BIND: &str = "127.0.0.1:8080";
+    /// Default request body size cap (16 MiB).
+    pub const DEFAULT_MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
+    /// Minimum configurable request body size (1 KiB).
+    pub const MIN_MAX_BODY_BYTES: u64 = 1024;
+    /// Maximum configurable request body size (64 MiB).
+    pub const MAX_MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self {
+            bind: Self::DEFAULT_BIND.to_owned(),
+            database_url: None,
+            max_body_bytes: Self::DEFAULT_MAX_BODY_BYTES,
+            tsa_url: None,
+            web_dist_dir: None,
+        }
+    }
 }
 
 /// Gate settings shared by every execution path (one window rule, INV-6).
@@ -164,6 +231,10 @@ pub struct Config {
     pub advisory: AdvisorySources,
     /// Retention as configured; shortenings still need approval.
     pub retention: RetentionSettings,
+    /// Fixed-point basis-point confidence threshold bars (`P1.7`, `INV-44`).
+    pub confidence: ConfidenceBars,
+    /// Optional team server settings (`corro-server`, P1.3).
+    pub server: ServerSettings,
     profiles: BTreeMap<String, Profile>,
 }
 
@@ -176,6 +247,8 @@ impl Default for Config {
             plugins: PluginSettings::default(),
             advisory: AdvisorySources::default(),
             retention: RetentionSettings::default(),
+            confidence: ConfidenceBars::default(),
+            server: ServerSettings::default(),
             profiles: BTreeMap::new(),
         }
     }
@@ -235,6 +308,19 @@ impl Config {
         let advisory = AdvisorySources::from_raw(raw.advisory.as_ref())?;
         let plugins = raw.plugins.unwrap_or_default();
         let retention = raw.retention.unwrap_or_default();
+        let conf_raw = raw.confidence.unwrap_or_default();
+        let confidence = ConfidenceBars::validate(
+            conf_raw
+                .standard_bps
+                .unwrap_or(corro_model::claim::DEFAULT_STANDARD_BPS),
+            conf_raw
+                .proof_bps
+                .unwrap_or(corro_model::claim::DEFAULT_PROOF_BPS),
+            conf_raw
+                .deterministic_bps
+                .unwrap_or(corro_model::claim::DETERMINISTIC_PROOF_BPS),
+        )
+        .map_err(ConfigError::InvalidConfidence)?;
         let configured: BTreeMap<RetentionClass, CanonDuration> = [
             (RetentionClass::RawOutput, retention.raw_output),
             (RetentionClass::FindingHistory, retention.finding_history),
@@ -243,6 +329,14 @@ impl Config {
         ]
         .into_iter()
         .filter_map(|(class, duration)| duration.map(|duration| (class, duration)))
+        .collect();
+        let extra_retention: BTreeMap<&'static str, CanonDuration> = [
+            ("tool_log", retention.tool_log),
+            ("raw_output_server", retention.raw_output_server),
+            ("tool_log_server", retention.tool_log_server),
+        ]
+        .into_iter()
+        .filter_map(|(key, duration)| duration.map(|duration| (key, duration)))
         .collect();
         let base = BuiltinProfile::Default.settings();
         let mut profiles = BTreeMap::new();
@@ -264,6 +358,35 @@ impl Config {
             };
             profiles.insert(name, settings);
         }
+        let server_raw = raw.server.unwrap_or_default();
+        let bind = server_raw
+            .bind
+            .unwrap_or_else(|| ServerSettings::DEFAULT_BIND.to_owned());
+        validate_bind_addr(&bind)?;
+        let max_body_bytes = server_raw
+            .max_body_bytes
+            .unwrap_or(ServerSettings::DEFAULT_MAX_BODY_BYTES);
+        if !(ServerSettings::MIN_MAX_BODY_BYTES..=ServerSettings::MAX_MAX_BODY_BYTES)
+            .contains(&max_body_bytes)
+        {
+            return Err(ConfigError::InvalidServer {
+                key: "max_body_bytes",
+                reason: "must be between 1024 and 67108864",
+            });
+        }
+        if let Some(tsa) = &server_raw.tsa_url {
+            validate_tsa_url(tsa)?;
+        }
+        if let Some(db) = &server_raw.database_url {
+            validate_database_url(db)?;
+        }
+        let server = ServerSettings {
+            bind,
+            database_url: server_raw.database_url,
+            max_body_bytes,
+            tsa_url: server_raw.tsa_url,
+            web_dist_dir: validate_path("server.web_dist_dir", server_raw.web_dist_dir)?,
+        };
         Ok(Self {
             data_dir: validate_path("data_dir", raw.data_dir)?,
             gate,
@@ -273,7 +396,9 @@ impl Config {
                 trusted_keys: validate_path("plugins.trusted_keys", plugins.trusted_keys)?,
             },
             advisory,
-            retention: RetentionSettings::from_raw(configured),
+            retention: RetentionSettings::from_raw_with_extra(configured, extra_retention),
+            confidence,
+            server,
             profiles,
         })
     }
@@ -296,6 +421,71 @@ impl Config {
     pub fn file_profiles(&self) -> impl Iterator<Item = &str> {
         self.profiles.keys().map(String::as_str)
     }
+}
+
+fn validate_bind_addr(bind: &str) -> Result<(), ConfigError> {
+    let trimmed = bind.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::InvalidServer {
+            key: "bind",
+            reason: "must not be empty",
+        });
+    }
+    if trimmed.parse::<std::net::SocketAddr>().is_ok() {
+        return Ok(());
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && !host.is_empty()
+        && !host.contains(char::is_whitespace)
+        && port_str.parse::<u16>().is_ok_and(|p| p > 0)
+    {
+        return Ok(());
+    }
+    Err(ConfigError::InvalidServer {
+        key: "bind",
+        reason: "must be a valid host:port address",
+    })
+}
+
+fn validate_tsa_url(raw: &str) -> Result<(), ConfigError> {
+    let parsed = url::Url::parse(raw).map_err(|_| ConfigError::InvalidServer {
+        key: "tsa_url",
+        reason: "must be a valid URL",
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConfigError::InvalidServer {
+            key: "tsa_url",
+            reason: "must not embed credentials",
+        });
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(ConfigError::InvalidServer {
+            key: "tsa_url",
+            reason: "must include a host",
+        });
+    };
+    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1");
+    if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback) {
+        return Ok(());
+    }
+    Err(ConfigError::InvalidServer {
+        key: "tsa_url",
+        reason: "must use https:// (or exact loopback http://127.0.0.1/localhost/[::1])",
+    })
+}
+
+fn validate_database_url(raw: &str) -> Result<(), ConfigError> {
+    let parsed = url::Url::parse(raw).map_err(|_| ConfigError::InvalidServer {
+        key: "database_url",
+        reason: "must be a valid PostgreSQL URL",
+    })?;
+    if !matches!(parsed.scheme(), "postgres" | "postgresql") || parsed.host_str().is_none() {
+        return Err(ConfigError::InvalidServer {
+            key: "database_url",
+            reason: "must use postgres:// or postgresql:// with a host",
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

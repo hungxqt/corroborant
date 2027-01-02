@@ -81,6 +81,23 @@ fn default_plugins_dir(data_dir: &Path) -> Option<PathBuf> {
     local.is_dir().then_some(local)
 }
 
+fn default_trusted_keys_path(data_dir: &Path) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        for candidate in [
+            exe_dir.join("trusted-keys.json"),
+            exe_dir.join("..").join("trusted-keys.json"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let local = data_dir.join("trusted-keys.json");
+    local.is_file().then_some(local)
+}
+
 /// Verified analyzer and its matching sandbox probe.
 pub type LoadedPlugin = (Arc<HostAnalyzer>, Arc<dyn SandboxProbe + Send + Sync>);
 
@@ -102,13 +119,18 @@ pub fn load_analyzer_and_probe(
             "sandbox limits must be non-zero (INV-13)".to_owned(),
         ));
     }
-    let Some(trusted_path) = &config.plugins.trusted_keys else {
-        return Err((
-            Refusal::new(RefusalReason::PluginSignatureInvalid),
-            "plugins.trusted_keys is not configured".to_owned(),
-        ));
-    };
-    let trusted_bytes = fs::read(trusted_path).map_err(|error| {
+    let trusted_path = config
+        .plugins
+        .trusted_keys
+        .clone()
+        .or_else(|| default_trusted_keys_path(data_dir))
+        .ok_or_else(|| {
+            (
+                Refusal::new(RefusalReason::PluginSignatureInvalid),
+                "plugins.trusted_keys is not configured".to_owned(),
+            )
+        })?;
+    let trusted_bytes = fs::read(&trusted_path).map_err(|error| {
         (
             Refusal::new(RefusalReason::PluginSignatureInvalid),
             format!("cannot read {}: {error}", trusted_path.display()),

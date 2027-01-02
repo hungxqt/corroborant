@@ -42,9 +42,26 @@ url = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
 # ISO 8601 durations (days, hours, minutes, seconds). Each default is the class floor. A
 # shorter value needs a signed retention policy loaded with `corro retention load-policy`.
 raw_output = "P30D"
+tool_log = "P30D"
+raw_output_server = "P90D"
+tool_log_server = "P90D"
 finding_history = "P730D"       # counted from the archiving of the engagement
 custody = "P2555D"
 operational_log = "P30D"
+
+[confidence]
+# Fixed-point basis-point thresholds (raise-only; exit code 2 if lowered or out of range, INV-44).
+standard_bps = 7500             # 7500..=9900 (0.75..=0.99)
+proof_bps = 9500                # 9500..=9900 (0.95..=0.99)
+deterministic_bps = 9900        # fixed at 9900 (0.99)
+
+[server]
+# Optional self-hosted team server settings (`corro-server`, P1.3).
+bind = "127.0.0.1:8080"
+database_url = "postgres://corro_app@127.0.0.1:5432/corro"
+max_body_bytes = 16777216       # 16 MiB (1024..=67108864)
+tsa_url = "https://tsa.example/timestamp"
+web_dist_dir = "/opt/corroborant/share/corroborant/web"
 
 # Additional profiles, selected with `--profile <name>`. Only these three keys; a key left out
 # takes the value of the built-in `default` profile. `default` and `ci-strict` are built in.

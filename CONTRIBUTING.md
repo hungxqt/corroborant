@@ -56,7 +56,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo xtask layering
+python3 -m unittest discover -s scripts/ci -p "test_*.py" -v
+python3 scripts/ci/check_docs.py
 ```
+
+See [docs/ci-cd.md](docs/ci-cd.md) for dependency-aware CI filtering, previewing `ci-plan.json`
+locally, scaling rules for new crates, and required-check conventions.
 
 - Name the business rules (`INV-*`, `R-*`) your change touches and add the test kind the traceability appendix
   in `docs/design/` lists for them (unit, property, conformance, golden, tamper-injection, ...).

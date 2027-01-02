@@ -21,6 +21,8 @@ pub(crate) struct RawConfig {
     pub(crate) plugins: Option<RawPlugins>,
     pub(crate) advisory: Option<RawAdvisory>,
     pub(crate) retention: Option<RawRetention>,
+    pub(crate) confidence: Option<RawConfidence>,
+    pub(crate) server: Option<RawServer>,
     pub(crate) profiles: Option<BTreeMap<String, RawProfile>>,
 }
 
@@ -78,9 +80,32 @@ pub(crate) struct RawSource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawRetention {
     pub(crate) raw_output: Option<CanonDuration>,
+    pub(crate) tool_log: Option<CanonDuration>,
+    pub(crate) raw_output_server: Option<CanonDuration>,
+    pub(crate) tool_log_server: Option<CanonDuration>,
     pub(crate) finding_history: Option<CanonDuration>,
     pub(crate) custody: Option<CanonDuration>,
     pub(crate) operational_log: Option<CanonDuration>,
+}
+
+/// `[confidence]`: fixed-point basis-point thresholds (`P1.7`, `INV-44`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawConfidence {
+    pub(crate) standard_bps: Option<u16>,
+    pub(crate) proof_bps: Option<u16>,
+    pub(crate) deterministic_bps: Option<u16>,
+}
+
+/// `[server]`: optional self-hosted team server settings (`corro-server`, P1.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawServer {
+    pub(crate) bind: Option<String>,
+    pub(crate) database_url: Option<String>,
+    pub(crate) max_body_bytes: Option<u64>,
+    pub(crate) tsa_url: Option<String>,
+    pub(crate) web_dist_dir: Option<PathBuf>,
 }
 
 /// `[profiles.<name>]`: only these three keys.

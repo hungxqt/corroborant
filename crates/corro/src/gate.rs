@@ -1,8 +1,10 @@
 //! Gate evaluation honoring decision 0001 §5, decision 0002 §7 and decision 0003 §8.
 
+use std::collections::BTreeSet;
+
 use corro_export::{GateOutcome, GateResult};
-use corro_model::Severity;
 use corro_model::risk_order::coverage_reasons;
+use corro_model::{FindingId, Severity};
 use corro_pipeline::RunReport;
 
 use crate::exit::Exit;
@@ -28,10 +30,33 @@ pub struct GateCondition {
 
 /// Evaluates `condition` against `report`.
 pub fn evaluate_gate(condition: &GateCondition, report: &RunReport) -> GateResult {
+    evaluate_gate_with_suppressions(condition, report, &BTreeSet::new())
+}
+
+/// Evaluates `condition` against `report` while honoring active keep-and-flag
+/// suppressions (`INV-32`). Suppressed findings are excluded ONLY from the
+/// exit-code-4 threshold decision; `report.findings` remains completely intact.
+/// Informational `SbomQualityScore` is never consulted and never blocks CI.
+pub fn evaluate_gate_with_suppressions(
+    condition: &GateCondition,
+    report: &RunReport,
+    active_suppressed_ids: &BTreeSet<FindingId>,
+) -> GateResult {
+    let unsuppressed: Vec<_> = if active_suppressed_ids.is_empty() {
+        report.findings.findings.clone()
+    } else {
+        report
+            .findings
+            .findings
+            .iter()
+            .filter(|f| !active_suppressed_ids.contains(&f.id))
+            .cloned()
+            .collect()
+    };
     let mut result = GateResult::evaluate(
         condition.fail_at,
         condition.strict_coverage,
-        &report.findings.findings,
+        &unsuppressed,
         report.summary.coverage.status,
     );
     if result.outcome == GateOutcome::Pass {
@@ -194,5 +219,16 @@ mod tests {
             evaluate_gate(&kev_policy, &report_with_finding).outcome,
             GateOutcome::FindingsOverThreshold
         );
+
+        // Keep-and-flag suppression exempts CI exit 4 while preserving the finding (INV-32).
+        let suppressed_id = report_with_finding.findings.findings[0].id.clone();
+        let mut active_suppressions = BTreeSet::new();
+        active_suppressions.insert(suppressed_id);
+        assert_eq!(
+            evaluate_gate_with_suppressions(&sev_only, &report_with_finding, &active_suppressions)
+                .outcome,
+            GateOutcome::Pass
+        );
+        assert_eq!(report_with_finding.findings.findings.len(), 1);
     }
 }

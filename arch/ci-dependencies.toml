@@ -1,0 +1,231 @@
+# Single declarative source of truth for non-Cargo CI dependencies, pure-doc
+# allowlists, and Full CI escalation rules (`corro.ci-plan/v1`).
+#
+# Cargo workspace members and normal/dev/build/optional/target/renamed edges are
+# discovered dynamically via `cargo metadata --format-version 1 --locked --no-deps`
+# supplemented with `tomllib` manifest parsing so P1–P4+ crates work without
+# hand-editing YAML lists.
+
+schema = "corro.ci-dependencies/v1"
+
+# Any change matching these patterns escalates immediately to Full CI.
+full_ci_paths = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  "deny.toml",
+  "clippy.toml",
+  "arch/layering.toml",
+  "arch/ci-dependencies.toml",
+  "arch/ci-plan.schema.json",
+  ".cargo/**",
+  ".github/workflows/ci.yml",
+  ".github/actions/**",
+  "scripts/ci/detect_changes.py",
+  "scripts/ci/evaluate_required.py",
+]
+
+# Pure documentation/metadata allowlist. Deliberately excludes `docs/reference/{cli,exit-codes,refusal-codes}.md`
+# and `docs/reports/traceability.md`, which participate in automated tests/checks.
+# Never blanket-ignore `docs/**`, `*.md`, `*.json`, or `*.toml`.
+pure_doc_globs = [
+  "README.md",
+  "README.vi.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "CODE_OF_CONDUCT.md",
+  ".github/pull_request_template.md",
+  "docs/*.md",
+  "docs/decisions/**",
+  "docs/design/**",
+  "docs/plans/**",
+  "docs/reference/governance-handbook.md",
+  "docs/reference/operations.md",
+  "docs/reports/implementation-report.md",
+  "docs/reports/p5-*.md",
+  "docs/reports/ci-cd-optimization.md",
+]
+
+# Cargo crates whose impact activates specialized jobs (used as semantic selectors,
+# never as a hardcoded substitute for `cargo metadata` reverse-dependency traversal).
+[job_selectors]
+postgres_packages = ["corro-store-postgres", "corro-server"]
+web_packages = ["corro-server"]
+plugin_packages = [
+  "corro",
+  "corro-pipeline",
+  "corro-plugin-sdk",
+  "corro-plugin-host",
+  "corro-engine-sca",
+  "corro-engine-static",
+]
+# Above this fraction or absolute count of workspace packages, switch Cargo invocation to `--workspace`.
+workspace_escalation_count = 10
+
+# Non-Cargo relationships: `seed_packages` feed into transitive reverse-dependency closure.
+[[external_rules]]
+id = "wit-contracts"
+patterns = ["crates/corro-plugin-sdk/wit/**", "crates/corro-plugin-sdk/wit-static/**"]
+seed_packages = ["corro-plugin-sdk", "corro-engine-sca", "corro-engine-static", "corro-plugin-host", "xtask"]
+flags = ["plugins", "wasm"]
+reason = "WIT contract changes affect SDK, both WASM engines, plugin host, contract checks, and consumers"
+
+[[external_rules]]
+id = "wasm-engines-runtime"
+patterns = ["crates/corro-engine-sca/**", "crates/corro-engine-static/**"]
+seed_packages = ["corro-plugin-host", "corro"]
+flags = ["plugins", "wasm"]
+reason = "Runtime WASM boundary (R-14): host and CLI load compiled components dynamically without Cargo edges"
+
+[[external_rules]]
+id = "sca-fixtures-host"
+patterns = ["crates/corro-engine-sca/tests/fixtures/**"]
+seed_packages = ["corro-engine-sca", "corro-plugin-host"]
+flags = ["plugins"]
+reason = "Plugin-host integration tests read SCA fixture directories directly via CARGO_MANIFEST_DIR"
+
+[[external_rules]]
+id = "export-schemas-golden"
+patterns = ["crates/corro-export/schemas/**", "crates/corro-export/tests/golden/**"]
+seed_packages = ["corro-export"]
+flags = ["xtask_schemas"]
+reason = "Export schemas and golden outputs are validated by `cargo xtask schemas` and export tests"
+
+[[external_rules]]
+id = "config-reference"
+patterns = ["crates/corro-config/corro.reference.toml"]
+seed_packages = ["corro-config"]
+flags = ["xtask_layering"]
+reason = "Reference config key count is checked against arch/layering.toml budget by `xtask layering`"
+
+[[external_rules]]
+id = "layering-policy"
+patterns = ["arch/layering.toml"]
+seed_packages = ["corro-store-sqlite", "xtask"]
+flags = ["xtask_layering", "xtask_migrations", "full_ci"]
+reason = "Layering, licence, binary, migration, and config-key policy drives workspace checks and tests"
+
+[[external_rules]]
+id = "doc-exit-codes"
+patterns = ["docs/reference/exit-codes.md"]
+seed_packages = ["corro"]
+flags = ["docs_checks"]
+reason = "Verified by doc-sync test in crates/corro/tests/cli.rs"
+
+[[external_rules]]
+id = "doc-cli-ref"
+patterns = ["docs/reference/cli.md"]
+seed_packages = ["corro"]
+flags = ["docs_checks"]
+reason = "Verified by doc-sync test in crates/corro/tests/cli_docs.rs"
+
+[[external_rules]]
+id = "doc-refusal-codes"
+patterns = ["docs/reference/refusal-codes.md"]
+seed_packages = ["corro-kernel"]
+flags = ["docs_checks"]
+reason = "Verified by doc-sync test in crates/corro-kernel/tests/refusal_codes.rs"
+
+[[external_rules]]
+id = "doc-traceability"
+patterns = ["docs/reports/traceability.md"]
+seed_packages = []
+flags = ["xtask_traceability", "docs_checks"]
+reason = "Validated by `cargo xtask traceability`"
+
+[[external_rules]]
+id = "example-configs"
+patterns = ["examples/config/**"]
+seed_packages = ["corro", "corro-config"]
+flags = ["docs_checks"]
+reason = "Example TOML configs must remain valid against the closed corro.toml schema"
+
+[[external_rules]]
+id = "sql-migrations"
+patterns = ["crates/*/migrations/**"]
+seed_packages = ["corro-store-conformance"]
+flags = ["store", "postgres", "xtask_migrations"]
+reason = "SQL migrations affect store conformance, SQLite/PostgreSQL parity, RLS, and frozen-migration checks"
+
+[[external_rules]]
+id = "legal-and-release-meta"
+patterns = ["LICENSE", "LICENSE-MIT", "NOTICE", "TRADEMARKS.md", "release/**"]
+seed_packages = []
+flags = ["release_dry_run", "plugins", "docs_checks"]
+reason = "Legal notices, trust root, and offline signatures are embedded in release archives and verified"
+
+[[external_rules]]
+id = "web-frontend"
+patterns = ["web/**"]
+seed_packages = ["corro-server"]
+flags = ["web"]
+reason = "Read-only React/TypeScript/Vite Web Console assets served and tested by corro-server (p1_routes.rs)"
+
+[[external_rules]]
+id = "fuzz-workspace"
+patterns = ["fuzz/**"]
+seed_packages = []
+flags = ["fuzz", "workflow_lint"]
+reason = "Separate cargo-fuzz workspace (never affects product builds directly)"
+
+[[external_rules]]
+id = "workflows-and-scripts"
+patterns = [".github/workflows/**", ".github/actions/**", "scripts/**"]
+seed_packages = []
+flags = ["workflow_lint"]
+reason = "Workflow definitions, composite actions, and CI helper scripts require lint and unit tests"
+
+[[external_rules]]
+id = "release-workflow-and-scripts"
+patterns = [
+  ".github/workflows/release.yml",
+  "scripts/ci/publish_release.py",
+  "scripts/ci/verify_release_ci.py",
+]
+seed_packages = []
+flags = ["workflow_lint", "release_dry_run"]
+reason = "Release workflow and scripts require lint, unit tests, and packaging dry-run"
+
+[[external_rules]]
+id = "xtask-release-tooling"
+patterns = [
+  "xtask/src/dist.rs",
+  "xtask/src/plugins.rs",
+  "xtask/src/package.rs",
+  "xtask/src/verify_package.rs",
+  "xtask/src/release_check.rs",
+  "xtask/src/trust_verify.rs",
+]
+seed_packages = ["xtask"]
+flags = ["release_dry_run", "plugins"]
+reason = "Release/plugin/packaging xtask modules control archives, trust verification, and plugin builds"
+
+[[external_rules]]
+id = "xtask-checks-tooling"
+patterns = [
+  "xtask/src/layering.rs",
+  "xtask/src/config_keys.rs",
+  "xtask/src/migrations.rs",
+  "xtask/src/sources.rs",
+  "xtask/src/schemas.rs",
+  "xtask/src/traceability.rs",
+  "xtask/src/ci_changes.rs",
+  "xtask/src/main.rs",
+  "xtask/src/lib.rs",
+]
+seed_packages = ["xtask"]
+flags = [
+  "xtask_layering",
+  "xtask_migrations",
+  "xtask_lint_sources",
+  "xtask_schemas",
+  "xtask_traceability",
+]
+reason = "Changes to xtask check implementations re-run every governed check"
+
+[[external_rules]]
+id = "rustfmt-config"
+patterns = ["rustfmt.toml", ".rustfmt.toml"]
+seed_packages = []
+flags = ["fmt"]
+reason = "Rust formatting configuration changes require checking formatting across the workspace"

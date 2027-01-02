@@ -45,6 +45,9 @@ pub const PERMIT_MINTER: &str = "crates/corro-kernel/src/gate.rs";
 /// The file that defines `Permit`; `Self::new` inside `impl Permit` is checked here.
 const PERMIT_DEF: &str = "crates/corro-kernel/src/permit.rs";
 
+/// The sole file in `corro-server` allowed to bind a `TcpListener` (P1.3).
+pub const SERVER_LISTENER_FILE: &str = "crates/corro-server/src/listen.rs";
+
 fn forbidden_segment_rule(name: &str) -> Option<&'static str> {
     FORBIDDEN_SEGMENTS
         .iter()
@@ -138,6 +141,7 @@ impl<'ast> Visit<'ast> for AliasCollector {
 struct LintVisitor<'a> {
     relative: &'a str,
     allow_permit_new: bool,
+    allow_tcp_listener: bool,
     is_permit_def: bool,
     in_permit_impl: bool,
     aliases: &'a AliasCollector,
@@ -164,6 +168,9 @@ impl<'a> LintVisitor<'a> {
 
     fn check_segment_list(&mut self, segments: &[(String, usize)], check_self: bool) {
         for (name, line) in segments {
+            if self.allow_tcp_listener && name == "TcpListener" {
+                continue;
+            }
             if let Some(rule) = forbidden_segment_rule(name) {
                 self.report(*line, format!("`{name}` ({rule})"));
             }
@@ -197,7 +204,9 @@ impl<'a> LintVisitor<'a> {
             UseTree::Path(path) => {
                 let name = path.ident.to_string();
                 let line = path.ident.span().start().line;
-                if let Some(rule) = forbidden_segment_rule(&name) {
+                if !(self.allow_tcp_listener && name == "TcpListener")
+                    && let Some(rule) = forbidden_segment_rule(&name)
+                {
                     self.report(line, format!("`{name}` ({rule})"));
                 }
                 prefix.push((name, line));
@@ -412,6 +421,7 @@ pub fn check_file(relative: &str, text: &str) -> Vec<String> {
     let mut visitor = LintVisitor {
         relative,
         allow_permit_new: relative == PERMIT_MINTER,
+        allow_tcp_listener: relative == SERVER_LISTENER_FILE,
         is_permit_def: relative == PERMIT_DEF,
         in_permit_impl: false,
         aliases: &aliases,
@@ -593,5 +603,15 @@ fn f() {
         let problems = check_file("crates/x/src/lib.rs", "fn broken( {");
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("parse error"), "{problems:?}");
+    }
+
+    #[test]
+    fn tcp_listener_is_allowed_only_in_server_listen_file() {
+        let listener = "use tokio::net::TcpListener;\nasync fn b(a: &str) { let _ = TcpListener::bind(a).await; }\n";
+        assert!(check_file(SERVER_LISTENER_FILE, listener).is_empty());
+        assert!(!check_file("crates/corro-server/src/main.rs", listener).is_empty());
+        assert!(!check_file("crates/corro-kernel/src/lib.rs", listener).is_empty());
+        let stream = "use tokio::net::TcpStream;\nasync fn c(a: &str) { let _ = TcpStream::connect(a).await; }\n";
+        assert!(!check_file(SERVER_LISTENER_FILE, stream).is_empty());
     }
 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -23,10 +23,13 @@ corro-plugin-host = { path = "crates/corro-plugin-host" }
 corro-plugin-sdk = { path = "crates/corro-plugin-sdk" }
 corro-store = { path = "crates/corro-store" }
 corro-store-conformance = { path = "crates/corro-store-conformance" }
+corro-store-postgres = { path = "crates/corro-store-postgres" }
 corro-store-sqlite = { path = "crates/corro-store-sqlite" }
 corro-testkit = { path = "crates/corro-testkit" }
 
 # External crates used by the scaffold. Later milestones add the rest of §5.2 here.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 blake3 = "1.8.9"
 # Authorisation policies only; the ipaddr, decimal and datetime extensions are not used.
@@ -41,9 +44,13 @@ jsonschema = { version = "0.68.0", default-features = false }
 pep440_rs = "0.7.3"
 proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
 proptest = "1.12.0"
+prost = "0.14.6"
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 # HTTPS for `vuln sync`: rustls with the ring provider, no system OpenSSL (deny.toml).
 reqwest = { version = "0.13.6", default-features = false, features = ["rustls-no-provider", "http2"] }
+ring = "0.17.14"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.16.0"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -53,8 +60,14 @@ syn = { version = "2.0.119", default-features = false, features = ["full", "pars
 tempfile = "3.27.0"
 thiserror = "2.0.27"
 tokio = "1.55.1"
+tokio-stream = { version = "0.1.19", default-features = false, features = ["net"] }
 toml = "1.2.3"
+tonic = { version = "0.14.11", default-features = false, features = ["router", "server", "channel", "transport", "tls-ring", "codegen"] }
+tonic-prost = "0.14.11"
+tower = { version = "0.5.3", default-features = false, features = ["limit", "timeout", "util"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["limit", "timeout", "trace", "fs", "set-header"] }
 tracing = "0.1.45"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
 trybuild = "1.0.128"
 url = "2.5.9"
 # WebAssembly sandbox (plugin host only): component model compiled by Cranelift, synchronous calls.
@@ -66,6 +79,7 @@ wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p2"
 wat = "1.264.0"
 # Guest binding for the wasm32 analyzer component only (synchronous, no async runtime).
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
+windows-acl = "0.3.0"
 zeroize = "1.9.2"
 # Reading only: the deflate decoder through flate2 (rust backend), without the zopfli encoder.
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }

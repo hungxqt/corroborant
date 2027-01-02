@@ -1,0 +1,82 @@
+name: setup-rust
+description: Install pinned Rust toolchain, optional scoped rust-cache, and optional prebuilt tools.
+
+inputs:
+  toolchain:
+    description: Exact Rust toolchain version (from rust-toolchain.toml or MSRV).
+    required: true
+  components:
+    description: Comma- or space-separated rustup components (e.g. rustfmt, clippy).
+    required: false
+    default: ""
+  targets:
+    description: Comma- or space-separated rustup targets (e.g. wasm32-wasip2).
+    required: false
+    default: ""
+  use-cache:
+    description: Whether to restore/save Swatinem/rust-cache.
+    required: false
+    default: "true"
+  prefix-key:
+    description: Cache trust-context prefix (e.g. v1-ci, v1-release, v1-fuzz, v1-nightly).
+    required: false
+    default: "v1-ci"
+  shared-key:
+    description: Cache namespace key compatible across jobs with matching ABI/flags.
+    required: false
+    default: ""
+  cache-targets:
+    description: Whether rust-cache stores compiled target artifacts.
+    required: false
+    default: "true"
+  save-if:
+    description: Whether this job is allowed to write to the cache.
+    required: false
+    default: "true"
+  workspaces:
+    description: Workspace root path for rust-cache (default repo root).
+    required: false
+    default: "."
+  tools:
+    description: Comma-separated tools for taiki-e/install-action (pinned versions).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      shell: bash
+      env:
+        INPUT_TOOLCHAIN: ${{ inputs.toolchain }}
+        INPUT_COMPONENTS: ${{ inputs.components }}
+        INPUT_TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        args=(toolchain install "$INPUT_TOOLCHAIN" --profile minimal)
+        for comp in ${INPUT_COMPONENTS//,/ }; do
+          if [ -n "$comp" ]; then
+            args+=(--component "$comp")
+          fi
+        done
+        for tgt in ${INPUT_TARGETS//,/ }; do
+          if [ -n "$tgt" ]; then
+            args+=(--target "$tgt")
+          fi
+        done
+        rustup "${args[@]}"
+        rustup default "$INPUT_TOOLCHAIN"
+    - name: Restore/save scoped rust-cache
+      if: inputs.use-cache == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        prefix-key: ${{ inputs.prefix-key }}
+        shared-key: ${{ inputs.shared-key }}
+        workspaces: ${{ inputs.workspaces }}
+        cache-targets: ${{ inputs.cache-targets }}
+        save-if: ${{ inputs.save-if }}
+    - name: Install pinned prebuilt tools
+      if: inputs.tools != ''
+      uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+      with:
+        tool: ${{ inputs.tools }}

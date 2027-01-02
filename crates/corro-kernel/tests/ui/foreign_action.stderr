@@ -9,16 +9,24 @@ help: the trait `action::sealed::KernelActionSeal` is not implemented for `Exfil
   |
 3 | enum Exfiltrate {}
   | ^^^^^^^^^^^^^^^
-help: the trait `action::sealed::KernelActionSeal` is implemented for `ScaAnalyze`
+help: the following other types implement trait `action::sealed::KernelActionSeal`
  --> src/action.rs
   |
   | impl sealed::KernelActionSeal for ScaAnalyze {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ScaAnalyze`
+...
+  | impl sealed::KernelActionSeal for StaticAnalyze {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `StaticAnalyze`
+...
+  | impl sealed::KernelActionSeal for ReachabilityAnalyze {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ReachabilityAnalyze`
 note: required by a bound in `Action`
  --> src/action.rs
   |
   | pub trait Action: sealed::KernelActionSeal + Send + Sync + 'static {
   |                   ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Action`
   = note: `Action` is a "sealed trait", because to implement it you also need to implement `corro_kernel::action::sealed::KernelActionSeal`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
-  = help: the following type implements the trait:
+  = help: the following types implement the trait:
             corro_kernel::ScaAnalyze
+            corro_kernel::StaticAnalyze
+            corro_kernel::ReachabilityAnalyze

@@ -7,6 +7,14 @@
 
 mod codec;
 mod migrate;
+mod p1_read;
+mod p1_write;
+mod p2_read;
+mod p2_write;
+mod p3_read;
+mod p3_write;
+mod p4_read;
+mod p4_write;
 mod queue;
 mod read;
 mod write;
@@ -15,17 +23,23 @@ use std::path::Path;
 use std::time::Duration;
 
 use corro_model::{
-    AuditDraft, AuditLink, Blake3Digest, BoundaryId, Digest32, EngagementId, FindingId, JobId,
-    PrincipalId, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp,
+    AuditDraft, AuditLink, Blake3Digest, BoundaryId, ClaimId, Digest32, EngagementId, FindingId,
+    JobId, PrincipalId, ProjectId, ProjectSnapshotId, RetentionClass, ScanRunId, SyncRunId,
+    UtcTimestamp,
 };
 use corro_store::{
     AdvisoryRevisionRecord, AdvisorySourceRecord, AffectedRevision, AupAcceptance, Blob,
-    BoundaryRecord, CatalogueVersions, ChainHead, CommitReceipt, ComponentEdge, ComponentRecord,
+    BoundaryMembershipRecord, BoundaryRecord, CatalogueVersions, ChainHead, ClaimRecord,
+    ClaimVerdictRecord, CommitReceipt, ComponentEdge, ComponentRecord, ConfidenceBarAuditRecord,
     CoverageEntry, CredentialRecord, EngagementRecord, EpssRecord, EvidenceCheckpoint,
-    EvidenceLink, FindingRecord, JobRecord, KevEntry, KevRecord, LegalHoldRecord, PrincipalRecord,
-    ProducerManifestRecord, RankingRecord, RetentionPolicyRecord, RevisionHead, Role,
-    ScanRunRecord, SourceStatus, Statement, Store, StoreResult, SyncRunRecord, UnitOfWork,
-    VulnMatch,
+    EvidenceLink, FindingAssignmentRecord, FindingCommentRecord, FindingHistoryRecord,
+    FindingRecord, FindingRetestRecord, FindingSuppressionRecord, JobRecord, KevEntry, KevRecord,
+    LegalHoldRecord, LicenceFindingRecord, OidcLinkRecord, PrincipalRecord, ProducerManifestRecord,
+    ProjectRecord, ProjectSnapshotRecord, QualityMeasureRecord, QualityProfileRecord,
+    RankingRecord, ReachabilityCacheRecord, ReachabilityVerdictRecord, RenderedReportRecord,
+    RetentionPolicyRecord, RevisionHead, RiskAcceptanceRecord, Role, SbomImportRecord,
+    ScanRunRecord, SecretFingerprintRecord, SlaStateRecord, SourceStatus, Statement, Store,
+    StoreResult, SyncCursorRecord, SyncEventRecord, SyncRunRecord, UnitOfWork, VulnMatch,
 };
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
@@ -487,6 +501,38 @@ impl Store for SqliteStore {
         read::finding(&self.pool, boundary, finding).await
     }
 
+    async fn finding_history(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<FindingHistoryRecord>> {
+        read::finding_history(&self.pool, boundary, finding).await
+    }
+
+    async fn finding_comments(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<FindingCommentRecord>> {
+        read::finding_comments(&self.pool, boundary, finding).await
+    }
+
+    async fn finding_retests(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<FindingRetestRecord>> {
+        read::finding_retests(&self.pool, boundary, finding).await
+    }
+
+    async fn finding_assignments(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<FindingAssignmentRecord>> {
+        read::finding_assignments(&self.pool, boundary, finding).await
+    }
+
     async fn ranking(
         &self,
         boundary: &BoundaryId,
@@ -576,6 +622,550 @@ impl Store for SqliteStore {
 
     async fn legal_holds(&self, boundary: &BoundaryId) -> StoreResult<Vec<LegalHoldRecord>> {
         read::legal_holds(&self.pool, boundary).await
+    }
+
+    async fn credentials(&self, boundary: &BoundaryId) -> StoreResult<Vec<CredentialRecord>> {
+        read::credentials(&self.pool, boundary).await
+    }
+
+    async fn oidc_links(&self, boundary: &BoundaryId) -> StoreResult<Vec<OidcLinkRecord>> {
+        read::oidc_links(&self.pool, boundary).await
+    }
+
+    async fn oidc_link_by_subject(
+        &self,
+        boundary: &BoundaryId,
+        issuer: &str,
+        subject: &str,
+    ) -> StoreResult<Option<OidcLinkRecord>> {
+        read::oidc_link_by_subject(&self.pool, boundary, issuer, subject).await
+    }
+
+    async fn memberships(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<BoundaryMembershipRecord>> {
+        read::memberships(&self.pool, boundary).await
+    }
+
+    async fn sync_head(&self, boundary: &BoundaryId) -> StoreResult<Option<ChainHead>> {
+        let mut conn = self.pool.acquire().await.map_err(codec::db_error)?;
+        read::sync_head_in(&mut conn, boundary).await
+    }
+
+    async fn sync_events(
+        &self,
+        boundary: &BoundaryId,
+        from_seq: u64,
+        limit: u32,
+    ) -> StoreResult<Vec<SyncEventRecord>> {
+        read::sync_events(&self.pool, boundary, from_seq, limit).await
+    }
+
+    async fn sync_cursor(
+        &self,
+        boundary: &BoundaryId,
+        peer_id: &str,
+    ) -> StoreResult<Option<SyncCursorRecord>> {
+        read::sync_cursor(&self.pool, boundary, peer_id).await
+    }
+
+    async fn projects(&self, boundary: &BoundaryId) -> StoreResult<Vec<ProjectRecord>> {
+        p1_read::projects(&self.pool, boundary).await
+    }
+
+    async fn project(
+        &self,
+        boundary: &BoundaryId,
+        id: &ProjectId,
+    ) -> StoreResult<Option<ProjectRecord>> {
+        p1_read::project(&self.pool, boundary, id).await
+    }
+
+    async fn quality_profiles(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<QualityProfileRecord>> {
+        p1_read::quality_profiles(&self.pool, boundary).await
+    }
+
+    async fn project_snapshots(
+        &self,
+        boundary: &BoundaryId,
+        project: &ProjectId,
+        branch: Option<&str>,
+    ) -> StoreResult<Vec<ProjectSnapshotRecord>> {
+        p1_read::project_snapshots(&self.pool, boundary, project, branch).await
+    }
+
+    async fn quality_measures(
+        &self,
+        boundary: &BoundaryId,
+        snapshot: &ProjectSnapshotId,
+    ) -> StoreResult<Vec<QualityMeasureRecord>> {
+        p1_read::quality_measures(&self.pool, boundary, snapshot).await
+    }
+
+    async fn secret_fingerprints(
+        &self,
+        boundary: &BoundaryId,
+        project: Option<&ProjectId>,
+    ) -> StoreResult<Vec<SecretFingerprintRecord>> {
+        p1_read::secret_fingerprints(&self.pool, boundary, project).await
+    }
+
+    async fn licence_findings(
+        &self,
+        boundary: &BoundaryId,
+        scan_run: &ScanRunId,
+    ) -> StoreResult<Vec<LicenceFindingRecord>> {
+        p1_read::licence_findings(&self.pool, boundary, scan_run).await
+    }
+
+    async fn sbom_imports(&self, boundary: &BoundaryId) -> StoreResult<Vec<SbomImportRecord>> {
+        p1_read::sbom_imports(&self.pool, boundary).await
+    }
+
+    async fn finding_suppressions(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<FindingSuppressionRecord>> {
+        p1_read::finding_suppressions(&self.pool, boundary, finding).await
+    }
+
+    async fn active_suppressions(
+        &self,
+        boundary: &BoundaryId,
+        now: UtcTimestamp,
+    ) -> StoreResult<Vec<FindingSuppressionRecord>> {
+        p1_read::active_suppressions(&self.pool, boundary, now).await
+    }
+
+    async fn reachability_verdicts(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<ReachabilityVerdictRecord>> {
+        p1_read::reachability_verdicts(&self.pool, boundary, finding).await
+    }
+
+    async fn reachability_cache(
+        &self,
+        boundary: &BoundaryId,
+        cache_key_sha256: &Digest32,
+    ) -> StoreResult<Option<ReachabilityCacheRecord>> {
+        p1_read::reachability_cache(&self.pool, boundary, cache_key_sha256).await
+    }
+
+    async fn claims(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> StoreResult<Vec<ClaimRecord>> {
+        p1_read::claims(&self.pool, boundary, engagement).await
+    }
+
+    async fn get_claim(
+        &self,
+        boundary: &BoundaryId,
+        id: &ClaimId,
+    ) -> StoreResult<Option<ClaimRecord>> {
+        p1_read::claim(&self.pool, boundary, id).await
+    }
+
+    async fn claim_verdicts(
+        &self,
+        boundary: &BoundaryId,
+        claim: &ClaimId,
+    ) -> StoreResult<Vec<ClaimVerdictRecord>> {
+        p1_read::claim_verdicts(&self.pool, boundary, claim).await
+    }
+
+    async fn confidence_bar_audits(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<ConfidenceBarAuditRecord>> {
+        p1_read::confidence_bar_audits(&self.pool, boundary).await
+    }
+
+    async fn sla_state(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Option<SlaStateRecord>> {
+        p1_read::sla_state(&self.pool, boundary, finding).await
+    }
+
+    async fn sla_states(&self, boundary: &BoundaryId) -> StoreResult<Vec<SlaStateRecord>> {
+        p1_read::sla_states(&self.pool, boundary).await
+    }
+
+    async fn risk_acceptances(
+        &self,
+        boundary: &BoundaryId,
+        finding: Option<&FindingId>,
+    ) -> StoreResult<Vec<RiskAcceptanceRecord>> {
+        p1_read::risk_acceptances(&self.pool, boundary, finding).await
+    }
+
+    async fn rendered_reports(
+        &self,
+        boundary: &BoundaryId,
+        engagement: Option<&EngagementId>,
+    ) -> StoreResult<Vec<RenderedReportRecord>> {
+        p1_read::rendered_reports(&self.pool, boundary, engagement).await
+    }
+
+    async fn advisory_retractions(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::AdvisoryRetractionRecord>> {
+        p2_read::advisory_retractions(&self.pool, boundary).await
+    }
+
+    async fn advisory_hits(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::AdvisoryHitRecord>> {
+        p2_read::advisory_hits(&self.pool, boundary).await
+    }
+
+    async fn sync_schedules(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::SyncScheduleRecord>> {
+        p2_read::sync_schedules(&self.pool, boundary).await
+    }
+
+    async fn campaigns(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::CampaignRecord>> {
+        p2_read::campaigns(&self.pool, boundary).await
+    }
+
+    async fn campaign_engagements(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> StoreResult<Vec<corro_store::CampaignEngagementRecord>> {
+        p2_read::campaign_engagements(&self.pool, boundary, campaign).await
+    }
+
+    async fn campaign_snapshots(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> StoreResult<Vec<corro_store::CampaignSnapshotRecord>> {
+        p2_read::campaign_snapshots(&self.pool, boundary, campaign).await
+    }
+
+    async fn campaign_deltas(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> StoreResult<Vec<corro_store::CampaignDeltaRecord>> {
+        p2_read::campaign_deltas(&self.pool, boundary, campaign).await
+    }
+
+    async fn campaign_signoffs(
+        &self,
+        boundary: &BoundaryId,
+        campaign: &corro_model::CampaignId,
+    ) -> StoreResult<Vec<corro_store::CampaignSignoffRecord>> {
+        p2_read::campaign_signoffs(&self.pool, boundary, campaign).await
+    }
+
+    async fn finding_mentions(
+        &self,
+        boundary: &BoundaryId,
+        finding: &FindingId,
+    ) -> StoreResult<Vec<corro_store::FindingMentionRecord>> {
+        p2_read::finding_mentions(&self.pool, boundary, finding).await
+    }
+
+    async fn outbox_events(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::OutboxEventRecord>> {
+        p2_read::outbox_events(&self.pool, boundary).await
+    }
+
+    async fn notification_rules(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::NotificationRuleRecord>> {
+        p2_read::notification_rules(&self.pool, boundary).await
+    }
+
+    async fn publish_destinations(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::PublishDestinationRecord>> {
+        p2_read::publish_destinations(&self.pool, boundary).await
+    }
+
+    async fn remote_writes(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::RemoteWriteJournalRecord>> {
+        p2_read::remote_writes(&self.pool, boundary).await
+    }
+
+    async fn acquire_leader_lease(
+        &self,
+        boundary: &BoundaryId,
+        lease_name: &str,
+        holder_id: &str,
+        ttl_seconds: i64,
+        now: UtcTimestamp,
+    ) -> StoreResult<Option<corro_store::LeaderLeaseRecord>> {
+        let mut tx = self.begin().await?;
+        let res = p2_read::acquire_leader_lease(
+            &mut tx,
+            boundary,
+            lease_name,
+            holder_id,
+            ttl_seconds,
+            now,
+        )
+        .await?;
+        tx.commit().await.map_err(codec::db_error)?;
+        Ok(res)
+    }
+
+    async fn scheduler_cursor(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Option<corro_store::SchedulerCursorRecord>> {
+        p2_read::scheduler_cursor(&self.pool, boundary).await
+    }
+
+    async fn gov_policy_entries(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::GovPolicyEntryRecord>> {
+        p3_read::gov_policy_entries(&self.pool, boundary).await
+    }
+
+    async fn legal_templates(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::LegalTemplateRecord>> {
+        p3_read::legal_templates(&self.pool, boundary).await
+    }
+
+    async fn legal_signoffs(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::LegalSignoffRecord>> {
+        p3_read::legal_signoffs(&self.pool, boundary).await
+    }
+
+    async fn clearances(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ClearanceRecord>> {
+        p3_read::clearances(&self.pool, boundary).await
+    }
+
+    async fn gov_proposals(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::GovProposalRecord>> {
+        p3_read::gov_proposals(&self.pool, boundary).await
+    }
+
+    async fn gov_approvals(
+        &self,
+        boundary: &BoundaryId,
+        proposal: &corro_model::GovProposalId,
+    ) -> StoreResult<Vec<corro_store::GovApprovalRecord>> {
+        p3_read::gov_approvals(&self.pool, boundary, proposal).await
+    }
+
+    async fn halt_events(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::HaltEventRecord>> {
+        p3_read::halt_events(&self.pool, boundary).await
+    }
+
+    async fn resume_auths(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ResumeAuthRecord>> {
+        p3_read::resume_auths(&self.pool, boundary).await
+    }
+
+    async fn simulation_runs(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::SimulationRunRecord>> {
+        p3_read::simulation_runs(&self.pool, boundary).await
+    }
+
+    async fn simulation_events(
+        &self,
+        boundary: &BoundaryId,
+        run: &corro_model::SimulationRunId,
+    ) -> StoreResult<Vec<corro_store::SimulationEventRecord>> {
+        p3_read::simulation_events(&self.pool, boundary, run).await
+    }
+
+    async fn agent_enrollment_token_by_hash(
+        &self,
+        boundary: &BoundaryId,
+        token_sha256: &Digest32,
+    ) -> StoreResult<Option<corro_store::AgentEnrollmentTokenRecord>> {
+        p4_read::agent_enrollment_token_by_hash(&self.pool, boundary, token_sha256).await
+    }
+
+    async fn agents(&self, boundary: &BoundaryId) -> StoreResult<Vec<corro_store::AgentRecord>> {
+        p4_read::agents(&self.pool, boundary).await
+    }
+
+    async fn agent(
+        &self,
+        boundary: &BoundaryId,
+        id: &corro_model::AgentId,
+    ) -> StoreResult<Option<corro_store::AgentRecord>> {
+        p4_read::agent(&self.pool, boundary, id).await
+    }
+
+    async fn agent_revocations(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::AgentCertRevocationRecord>> {
+        p4_read::agent_revocations(&self.pool, boundary).await
+    }
+
+    async fn agent_telemetry(
+        &self,
+        boundary: &BoundaryId,
+        agent: &corro_model::AgentId,
+    ) -> StoreResult<Vec<corro_store::AgentTelemetryRecord>> {
+        p4_read::agent_telemetry(&self.pool, boundary, agent).await
+    }
+
+    async fn update_manifests(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::UpdateManifestRecord>> {
+        p4_read::update_manifests(&self.pool, boundary).await
+    }
+
+    async fn rollout_plans(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::RolloutPlanRecord>> {
+        p4_read::rollout_plans(&self.pool, boundary).await
+    }
+
+    async fn detections(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> StoreResult<Vec<corro_store::DetectionRecord>> {
+        p4_read::detections(&self.pool, boundary, engagement).await
+    }
+
+    async fn correlation_checkpoint(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> StoreResult<Option<corro_store::CorrelationCheckpointRecord>> {
+        p4_read::correlation_checkpoint(&self.pool, boundary, engagement).await
+    }
+
+    async fn correlation_dlq(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> StoreResult<Vec<corro_store::CorrelationDlqRecord>> {
+        p4_read::correlation_dlq(&self.pool, boundary, engagement).await
+    }
+
+    async fn incidents(
+        &self,
+        boundary: &BoundaryId,
+        engagement: &EngagementId,
+    ) -> StoreResult<Vec<corro_store::IncidentProjectionRecord>> {
+        p4_read::incidents(&self.pool, boundary, engagement).await
+    }
+
+    async fn incident_events(
+        &self,
+        boundary: &BoundaryId,
+        incident: &corro_model::IncidentId,
+    ) -> StoreResult<Vec<corro_store::IncidentEventRecord>> {
+        p4_read::incident_events(&self.pool, boundary, incident).await
+    }
+
+    async fn response_operations(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ResponseOperationRecord>> {
+        p4_read::response_operations(&self.pool, boundary).await
+    }
+
+    async fn response_journal(
+        &self,
+        boundary: &BoundaryId,
+        operation: &corro_model::ResponseOpId,
+    ) -> StoreResult<Vec<corro_store::ResponseJournalRecord>> {
+        p4_read::response_journal(&self.pool, boundary, operation).await
+    }
+
+    async fn response_halt_fences(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ResponseHaltFenceRecord>> {
+        p4_read::response_halt_fences(&self.pool, boundary).await
+    }
+
+    async fn cloud_snapshots(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::CloudSnapshotRecord>> {
+        p4_read::cloud_snapshots(&self.pool, boundary).await
+    }
+
+    async fn cloud_posture_results(
+        &self,
+        boundary: &BoundaryId,
+        snapshot: &corro_model::CloudSnapshotId,
+    ) -> StoreResult<Vec<corro_store::CloudPostureResultRecord>> {
+        p4_read::cloud_posture_results(&self.pool, boundary, snapshot).await
+    }
+
+    async fn erasure_records(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ErasureRecord>> {
+        p4_read::erasure_records(&self.pool, boundary).await
+    }
+
+    async fn data_export_jobs(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::DataExportJobRecord>> {
+        p4_read::data_export_jobs(&self.pool, boundary).await
+    }
+
+    async fn chain_tombstones(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ChainTombstoneRecord>> {
+        p4_read::chain_tombstones(&self.pool, boundary).await
+    }
+
+    async fn expiry_checkpoints(
+        &self,
+        boundary: &BoundaryId,
+    ) -> StoreResult<Vec<corro_store::ExpiryCheckpointRecord>> {
+        p4_read::expiry_checkpoints(&self.pool, boundary).await
     }
 }
 

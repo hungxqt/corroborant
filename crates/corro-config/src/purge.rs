@@ -99,6 +99,9 @@ impl<S: Store> LegalHoldChecker for StoreLegalHoldChecker<'_, S> {
             if hold.released_at.is_some() {
                 continue;
             }
+            if hold.subject_kind == "all" || hold.subject_id == "*" {
+                return Ok(true);
+            }
             match hold.subject_kind.as_str() {
                 "boundary" if hold.subject_id == boundary.as_str() => return Ok(true),
                 "blob" | "log" if hold.subject_id == subject => return Ok(true),

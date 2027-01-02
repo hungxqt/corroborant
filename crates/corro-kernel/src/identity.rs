@@ -7,9 +7,10 @@
 //!
 //! Key files are created in directories of mode 0700 with file mode 0600 on
 //! Unix, and `load` refuses key files accessible to group or others. On
-//! Windows they currently inherit the per-user ACL of the profile directory;
-//! see `docs/decisions/0004-windows-key-file-acl.md` for why Windows DACL
-//! enforcement is deferred under `unsafe_code = "forbid"` and INV-11.
+//! Windows, `save` applies a protected current-user-only DACL via the safe
+//! `windows-acl` crate before writing secret bytes, and `load` refuses files
+//! granting non-zero access to any SID other than the current user; see
+//! `docs/decisions/0007-windows-key-file-dacl.md`.
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -59,6 +60,91 @@ impl std::fmt::Debug for OperatorKey {
     }
 }
 
+#[cfg(windows)]
+fn current_user_sid() -> Result<(Vec<u8>, String), String> {
+    let user = windows_acl::helper::current_user()
+        .ok_or_else(|| "cannot determine current Windows user".to_owned())?;
+    let mut sid = windows_acl::helper::name_to_sid(&user, None)
+        .map_err(|code| format!("cannot resolve SID for current user {user:?}: error {code}"))?;
+    let sid_str = windows_acl::helper::sid_to_string(sid.as_mut_ptr().cast())
+        .map_err(|code| format!("cannot format current user SID: error {code}"))?;
+    Ok((sid, sid_str))
+}
+
+#[cfg(windows)]
+fn is_allow_ace(entry_type: windows_acl::acl::AceType) -> bool {
+    use windows_acl::acl::AceType;
+    matches!(
+        entry_type,
+        AceType::AccessAllow
+            | AceType::AccessAllowCallback
+            | AceType::AccessAllowObject
+            | AceType::AccessAllowCallbackObject
+    )
+}
+
+#[cfg(windows)]
+fn verify_windows_dacl(path: &Path) -> Result<(), String> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| "key file path is not valid UTF-8".to_owned())?;
+    let (_, current_sid) = current_user_sid()?;
+    let acl = windows_acl::acl::ACL::from_file_path(path_str, false)
+        .map_err(|code| format!("cannot read DACL: error {code}"))?;
+    let entries = acl
+        .all()
+        .map_err(|code| format!("cannot enumerate DACL entries: error {code}"))?;
+    let mut has_owner_allow = false;
+    for entry in entries {
+        if !is_allow_ace(entry.entry_type) || entry.mask == 0 {
+            continue;
+        }
+        if entry.string_sid == current_sid {
+            has_owner_allow = true;
+        } else {
+            return Err(format!(
+                "key file DACL permissions are too open: grants mask 0x{:x} to SID {}",
+                entry.mask, entry.string_sid
+            ));
+        }
+    }
+    if !has_owner_allow {
+        return Err("key file DACL does not grant access to the current user".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn restrict_windows_dacl(path: &Path, inheritable: bool) -> Result<(), String> {
+    const FULL_CONTROL: u32 = 0x001F_01FF;
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| "key file path is not valid UTF-8".to_owned())?;
+    let (mut owner_sid, owner_sid_str) = current_user_sid()?;
+    let mut acl = windows_acl::acl::ACL::from_file_path(path_str, false)
+        .map_err(|code| format!("cannot open DACL: error {code}"))?;
+    let existing = acl
+        .all()
+        .map_err(|code| format!("cannot enumerate DACL entries: error {code}"))?;
+    let mut other_sids = std::collections::BTreeSet::new();
+    for entry in existing {
+        if entry.string_sid != owner_sid_str && !entry.string_sid.is_empty() {
+            other_sids.insert(entry.string_sid);
+        }
+    }
+    // Apply owner allow first so the file stays accessible (and PROTECTED_DACL is set).
+    acl.allow(owner_sid.as_mut_ptr().cast(), inheritable, FULL_CONTROL)
+        .map_err(|code| format!("cannot set owner DACL entry: error {code}"))?;
+    for sid_text in other_sids {
+        let mut sid = windows_acl::helper::string_to_sid(&sid_text)
+            .map_err(|code| format!("cannot parse SID {sid_text}: error {code}"))?;
+        let _ = acl
+            .remove_entry(sid.as_mut_ptr().cast(), None, None)
+            .map_err(|code| format!("cannot remove DACL entry for {sid_text}: error {code}"))?;
+    }
+    verify_windows_dacl(path)
+}
+
 impl OperatorKey {
     /// A new key from 32 bytes of operating-system randomness.
     pub fn generate() -> Result<Self, IdentityError> {
@@ -90,6 +176,11 @@ impl OperatorKey {
         self.signing.sign(digest.as_bytes()).to_bytes()
     }
 
+    /// Signs raw canonical message or pre-hashed digest bytes directly (Ed25519).
+    pub fn sign_raw(&self, message: &[u8]) -> [u8; 64] {
+        self.signing.sign(message).to_bytes()
+    }
+
     /// Writes the key to a new file (fails if the file exists).
     pub fn save(&self, path: &Path) -> Result<(), IdentityError> {
         let fail = |detail: String| IdentityError::KeyFile {
@@ -108,7 +199,12 @@ impl OperatorKey {
             }
             #[cfg(not(unix))]
             {
+                let parent_missing = !parent.exists();
                 fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
+                #[cfg(windows)]
+                if parent_missing {
+                    restrict_windows_dacl(parent, true).map_err(fail)?;
+                }
             }
         }
         let mut options = fs::OpenOptions::new();
@@ -119,6 +215,12 @@ impl OperatorKey {
             options.mode(0o600);
         }
         let mut file = options.open(path).map_err(|e| fail(e.to_string()))?;
+        #[cfg(windows)]
+        if let Err(detail) = restrict_windows_dacl(path, false) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(fail(detail));
+        }
         let secret = Zeroizing::new(to_hex(self.signing.as_bytes()));
         let text = Zeroizing::new(format!("{KEY_FILE_HEADER}\n{}\n", secret.as_str()));
         file.write_all(text.as_bytes())
@@ -129,8 +231,9 @@ impl OperatorKey {
     /// Reads a key file written by [`OperatorKey::save`].
     ///
     /// On Unix, files with any group or other permission bits (`0o077`) are
-    /// refused before reading the secret. On Windows, DACL inspection requires
-    /// Win32 APIs not exposed by `std`; see `docs/decisions/0004-windows-key-file-acl.md`.
+    /// refused before reading the secret. On Windows, files whose DACL grants
+    /// access to any SID other than the current user are refused before reading
+    /// the secret; see `docs/decisions/0007-windows-key-file-dacl.md`.
     pub fn load(path: &Path) -> Result<Self, IdentityError> {
         let fail = |detail: &str| IdentityError::KeyFile {
             path: path.display().to_string(),
@@ -150,6 +253,8 @@ impl OperatorKey {
                 ));
             }
         }
+        #[cfg(windows)]
+        verify_windows_dacl(path).map_err(|detail| fail(&detail))?;
         let mut text = Zeroizing::new(String::new());
         file.read_to_string(&mut text)
             .map_err(|e| fail(&e.to_string()))?;
@@ -366,6 +471,55 @@ mod tests {
             );
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            OperatorKey::load(&path).unwrap().public_key(),
+            key.public_key()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_key_file_dacl_is_owner_only_and_permissive_acls_are_refused() {
+        let key = OperatorKey::generate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let key_dir = dir.path().join("private").join("keys");
+        let path = key_dir.join("operator.key");
+        key.save(&path).unwrap();
+
+        let (_, owner_sid) = current_user_sid().unwrap();
+        let path_str = path.to_str().unwrap();
+        let mut acl = windows_acl::acl::ACL::from_file_path(path_str, false).unwrap();
+        for entry in acl.all().unwrap() {
+            if is_allow_ace(entry.entry_type) && entry.mask != 0 {
+                assert_eq!(
+                    entry.string_sid, owner_sid,
+                    "unexpected non-owner ACE on key file: sid={} mask=0x{:x}",
+                    entry.string_sid, entry.mask
+                );
+            }
+        }
+        assert_eq!(
+            OperatorKey::load(&path).unwrap().public_key(),
+            key.public_key()
+        );
+
+        // Grant Everyone (S-1-1-0) read access (GENERIC_READ | FILE_READ_ATTRIBUTES/SYNCHRONIZE).
+        let mut everyone = windows_acl::helper::string_to_sid("S-1-1-0").unwrap();
+        assert!(
+            acl.allow(everyone.as_mut_ptr().cast(), false, 0x0012_0089)
+                .unwrap()
+        );
+        let err = OperatorKey::load(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("DACL") || err.to_string().contains("permissions"),
+            "expected DACL refusal, got: {err}"
+        );
+
+        // Remove Everyone ACE and confirm load succeeds again.
+        let removed = acl
+            .remove_entry(everyone.as_mut_ptr().cast(), None, None)
+            .unwrap();
+        assert!(removed >= 1);
         assert_eq!(
             OperatorKey::load(&path).unwrap().public_key(),
             key.public_key()

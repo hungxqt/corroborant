@@ -156,6 +156,356 @@ typed_id!(
     domains::ID_FINDING
 );
 
+typed_id!(
+    /// Identifier of a finding comment (`cmt-…`).
+    FindingCommentId,
+    "cmt",
+    domains::ID_FINDING_COMMENT
+);
+
+typed_id!(
+    /// Identifier of a finding re-test record (`rts-…`).
+    FindingRetestId,
+    "rts",
+    domains::ID_FINDING_RETEST
+);
+
+typed_id!(
+    /// Identifier of a claim (`clm-…`).
+    ClaimId,
+    "clm",
+    domains::ID_CLAIM
+);
+
+typed_id!(
+    /// Identifier of an admin-linked OIDC subject (`oidc-…`).
+    OidcLinkId,
+    "oidc",
+    domains::ID_OIDC_LINK
+);
+
+typed_id!(
+    /// Identifier of a signed sync event (`sev-…`).
+    SyncEventId,
+    "sev",
+    domains::ID_SYNC_EVENT
+);
+
+typed_id!(
+    /// Identifier of a long-lived project (`prj-…`, P1.5, INV-33).
+    ProjectId,
+    "prj",
+    domains::ID_PROJECT
+);
+
+typed_id!(
+    /// Identifier of an immutable project snapshot (`snp-…`, P1.5).
+    ProjectSnapshotId,
+    "snp",
+    domains::ID_PROJECT_SNAPSHOT
+);
+
+typed_id!(
+    /// Identifier of a quality profile (`qpr-…`, P1.5).
+    QualityProfileId,
+    "qpr",
+    domains::ID_QUALITY_PROFILE
+);
+
+typed_id!(
+    /// Identifier of a finding suppression (`sup-…`, P1.5, INV-32).
+    SuppressionId,
+    "sup",
+    domains::ID_SUPPRESSION
+);
+
+typed_id!(
+    /// Identifier of a reachability verdict (`rch-…`, P1.6).
+    ReachabilityVerdictId,
+    "rch",
+    domains::ID_REACHABILITY_VERDICT
+);
+
+typed_id!(
+    /// Identifier of a rendered deterministic report (`rpt-…`, P1.8).
+    ReportId,
+    "rpt",
+    domains::ID_REPORT
+);
+
+typed_id!(
+    /// Identifier of a governed risk acceptance (`rac-…`, P1.8, INV-64).
+    RiskAcceptanceId,
+    "rac",
+    domains::ID_RISK_ACCEPTANCE
+);
+
+typed_id!(
+    /// Identifier of a signed advisory retraction (`art-…`, P2.1, INV-19).
+    AdvisoryRetractionId,
+    "art",
+    domains::ID_ADVISORY_RETRACTION
+);
+
+typed_id!(
+    /// Identifier of an advisory hit (`hit-…`, P2.1, C4).
+    AdvisoryHitId,
+    "hit",
+    domains::ID_ADVISORY_HIT
+);
+
+typed_id!(
+    /// Identifier of a re-test campaign (`cmp-…`, P2.2, C13).
+    CampaignId,
+    "cmp",
+    domains::ID_CAMPAIGN
+);
+
+typed_id!(
+    /// Identifier of a sealed campaign snapshot (`csp-…`, P2.2, INV-56).
+    CampaignSnapshotId,
+    "csp",
+    domains::ID_CAMPAIGN_SNAPSHOT
+);
+
+typed_id!(
+    /// Identifier of a campaign delta (`cdl-…`, P2.2, INV-57).
+    CampaignDeltaId,
+    "cdl",
+    domains::ID_CAMPAIGN_DELTA
+);
+
+typed_id!(
+    /// Identifier of a campaign sign-off (`csg-…`, P2.2, INV-58).
+    CampaignSignoffId,
+    "csg",
+    domains::ID_CAMPAIGN_SIGNOFF
+);
+
+typed_id!(
+    /// Identifier of a bounded human finding mention (`mnt-…`, P2.3, INV-41).
+    FindingMentionId,
+    "mnt",
+    domains::ID_MENTION
+);
+
+typed_id!(
+    /// Identifier of a transactional outbox event (`obx-…`, P2.3, INV-85).
+    OutboxEventId,
+    "obx",
+    domains::ID_OUTBOX_EVENT
+);
+
+typed_id!(
+    /// Identifier of an outbound publish destination (`dst-…`, P2.3, INV-88).
+    PublishDestinationId,
+    "dst",
+    domains::ID_PUBLISH_DEST
+);
+
+typed_id!(
+    /// Identifier of a durable remote-write journal entry (`rwj-…`, P2.3, INV-87).
+    RemoteWriteId,
+    "rwj",
+    domains::ID_REMOTE_WRITE
+);
+
+typed_id!(
+    /// Identifier of an abstract defensive governance policy entry (`gpl-…`, P3.1).
+    GovPolicyId,
+    "gpl",
+    domains::ID_GOV_POLICY
+);
+
+typed_id!(
+    /// Identifier of a versioned legal template (`ltp-…`, P3.1, INV-71).
+    LegalTemplateId,
+    "ltp",
+    domains::ID_LEGAL_TEMPLATE
+);
+
+typed_id!(
+    /// Identifier of a legal sign-off record (`lsg-…`, P3.1, INV-71).
+    LegalSignoffId,
+    "lsg",
+    domains::ID_LEGAL_SIGNOFF
+);
+
+typed_id!(
+    /// Identifier of a clearance record (`clr-…`, P3.1).
+    ClearanceId,
+    "clr",
+    domains::ID_CLEARANCE
+);
+
+typed_id!(
+    /// Identifier of a governance proposal (`gpr-…`, P3.1).
+    GovProposalId,
+    "gpr",
+    domains::ID_GOV_PROPOSAL
+);
+
+typed_id!(
+    /// Identifier of a single-use human governance approval (`gap-…`, P3.1, INV-67).
+    GovApprovalId,
+    "gap",
+    domains::ID_GOV_APPROVAL
+);
+
+typed_id!(
+    /// Identifier of a kill-switch halt event (`hlt-…`, P3.1, R-7).
+    HaltEventId,
+    "hlt",
+    domains::ID_HALT_EVENT
+);
+
+typed_id!(
+    /// Identifier of a governed monotonic resume authorization (`rsm-…`, P3.1, R-7).
+    ResumeAuthId,
+    "rsm",
+    domains::ID_RESUME_AUTH
+);
+
+typed_id!(
+    /// Identifier of an offline synthetic simulation run (`sim-…`, P3.2, R-18).
+    SimulationRunId,
+    "sim",
+    domains::ID_SIM_RUN
+);
+
+typed_id!(
+    /// Identifier of an offline synthetic simulation event (`sev-…`, P3.2, R-18).
+    SimulationEventId,
+    "sev",
+    domains::ID_SIM_EVENT
+);
+
+typed_id!(
+    /// Identifier of an enrolled fleet agent (`agt-…`, P4.1, INV-75).
+    AgentId,
+    "agt",
+    domains::ID_AGENT
+);
+
+typed_id!(
+    /// Identifier of a one-time agent enrollment token (`etk-…`, P4.1, INV-75).
+    EnrollTokenId,
+    "etk",
+    domains::ID_ENROLL_TOKEN
+);
+
+typed_id!(
+    /// Identifier of an agent certificate revocation (`crv-…`, P4.1, INV-75).
+    CertRevocationId,
+    "crv",
+    domains::ID_CERT_REVOCATION
+);
+
+typed_id!(
+    /// Identifier of a signed agent telemetry envelope (`tel-…`, P4.1, INV-76).
+    AgentTelemetryId,
+    "tel",
+    domains::ID_AGENT_TELEMETRY
+);
+
+typed_id!(
+    /// Identifier of a signed update manifest (`umf-…`, P4.1, INV-77).
+    UpdateManifestId,
+    "umf",
+    domains::ID_UPDATE_MANIFEST
+);
+
+typed_id!(
+    /// Identifier of a staged canary rollout plan (`rol-…`, P4.1, INV-77).
+    RolloutPlanId,
+    "rol",
+    domains::ID_ROLLOUT_PLAN
+);
+
+typed_id!(
+    /// Identifier of a custody-sealed runtime detection (`det-…`, P4.2, INV-78).
+    DetectionId,
+    "det",
+    domains::ID_DETECTION
+);
+
+typed_id!(
+    /// Identifier of an event-sourced incident (`inc-…`, P4.2, C18).
+    IncidentId,
+    "inc",
+    domains::ID_INCIDENT
+);
+
+typed_id!(
+    /// Identifier of an incident lifecycle event (`iev-…`, P4.2, C18).
+    IncidentEventId,
+    "iev",
+    domains::ID_INCIDENT_EVENT
+);
+
+typed_id!(
+    /// Identifier of a governed defensive response operation (`rop-…`, P4.3, C19).
+    ResponseOpId,
+    "rop",
+    domains::ID_RESPONSE_OP
+);
+
+typed_id!(
+    /// Identifier of a response journal step (`rjn-…`, P4.3, INV-82).
+    ResponseJournalId,
+    "rjn",
+    domains::ID_RESPONSE_JOURNAL
+);
+
+typed_id!(
+    /// Identifier of a response halt fence epoch (`rhf-…`, P4.3, INV-83).
+    ResponseHaltId,
+    "rhf",
+    domains::ID_RESPONSE_HALT
+);
+
+typed_id!(
+    /// Identifier of a cloud posture snapshot (`csn-…`, P4.4, C20).
+    CloudSnapshotId,
+    "csn",
+    domains::ID_CLOUD_SNAPSHOT
+);
+
+typed_id!(
+    /// Identifier of a cloud posture evaluation result (`cpr-…`, P4.4, INV-84).
+    CloudPostureId,
+    "cpr",
+    domains::ID_CLOUD_POSTURE
+);
+
+typed_id!(
+    /// Identifier of a projection-only erasure record (`ers-…`, P4.5, INV-92).
+    ErasureId,
+    "ers",
+    domains::ID_ERASURE
+);
+
+typed_id!(
+    /// Identifier of a governed data export job (`dex-…`, P4.5, C24).
+    DataExportId,
+    "dex",
+    domains::ID_DATA_EXPORT
+);
+
+typed_id!(
+    /// Identifier of a signed whole-chain expiry tombstone (`ctb-…`, P4.5, INV-104).
+    ChainTombstoneId,
+    "ctb",
+    domains::ID_CHAIN_TOMBSTONE
+);
+
+typed_id!(
+    /// Identifier of a signed expiry checkpoint (`exc-…`, P4.5, INV-104).
+    ExpiryCheckpointId,
+    "exc",
+    domains::ID_EXPIRY_CHECKPOINT
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -224,6 +224,127 @@ pub mod domains {
     pub const ID_SYNC_RUN: HashDomain = HashDomain::trusted("corro.id.sync-run.v1");
     /// Finding identifiers.
     pub const ID_FINDING: HashDomain = HashDomain::trusted("corro.id.finding.v1");
+    /// Finding comment identifiers.
+    pub const ID_FINDING_COMMENT: HashDomain = HashDomain::trusted("corro.id.finding-comment.v1");
+    /// Finding re-test identifiers.
+    pub const ID_FINDING_RETEST: HashDomain = HashDomain::trusted("corro.id.finding-retest.v1");
+    /// Claim identifiers.
+    pub const ID_CLAIM: HashDomain = HashDomain::trusted("corro.id.claim.v1");
+    /// OIDC identity link identifiers.
+    pub const ID_OIDC_LINK: HashDomain = HashDomain::trusted("corro.id.oidc-link.v1");
+    /// Signed sync event identifiers.
+    pub const ID_SYNC_EVENT: HashDomain = HashDomain::trusted("corro.id.sync-event.v1");
+    /// Long-lived project identifiers (P1.5).
+    pub const ID_PROJECT: HashDomain = HashDomain::trusted("corro.id.project.v1");
+    /// Immutable project snapshot identifiers (P1.5).
+    pub const ID_PROJECT_SNAPSHOT: HashDomain = HashDomain::trusted("corro.id.project-snapshot.v1");
+    /// Quality profile identifiers (P1.5).
+    pub const ID_QUALITY_PROFILE: HashDomain = HashDomain::trusted("corro.id.quality-profile.v1");
+    /// Finding suppression identifiers (P1.5).
+    pub const ID_SUPPRESSION: HashDomain = HashDomain::trusted("corro.id.suppression.v1");
+    /// Reachability verdict identifiers (P1.6).
+    pub const ID_REACHABILITY_VERDICT: HashDomain =
+        HashDomain::trusted("corro.id.reachability-verdict.v1");
+    /// Rendered report identifiers (P1.8).
+    pub const ID_REPORT: HashDomain = HashDomain::trusted("corro.id.report.v1");
+    /// Governed risk-acceptance identifiers (P1.8).
+    pub const ID_RISK_ACCEPTANCE: HashDomain = HashDomain::trusted("corro.id.risk-acceptance.v1");
+    /// Advisory retraction identifiers (P2.1).
+    pub const ID_ADVISORY_RETRACTION: HashDomain =
+        HashDomain::trusted("corro.id.advisory-retraction.v1");
+    /// Advisory hit identifiers (P2.1).
+    pub const ID_ADVISORY_HIT: HashDomain = HashDomain::trusted("corro.id.advisory-hit.v1");
+    /// Re-test campaign identifiers (P2.2).
+    pub const ID_CAMPAIGN: HashDomain = HashDomain::trusted("corro.id.campaign.v1");
+    /// Campaign snapshot identifiers (P2.2).
+    pub const ID_CAMPAIGN_SNAPSHOT: HashDomain =
+        HashDomain::trusted("corro.id.campaign-snapshot.v1");
+    /// Campaign delta identifiers (P2.2).
+    pub const ID_CAMPAIGN_DELTA: HashDomain = HashDomain::trusted("corro.id.campaign-delta.v1");
+    /// Campaign sign-off identifiers (P2.2).
+    pub const ID_CAMPAIGN_SIGNOFF: HashDomain = HashDomain::trusted("corro.id.campaign-signoff.v1");
+    /// Finding mention identifiers (P2.3).
+    pub const ID_MENTION: HashDomain = HashDomain::trusted("corro.id.mention.v1");
+    /// Outbox event identifiers (P2.3).
+    pub const ID_OUTBOX_EVENT: HashDomain = HashDomain::trusted("corro.id.outbox-event.v1");
+    /// Publish destination identifiers (P2.3).
+    pub const ID_PUBLISH_DEST: HashDomain = HashDomain::trusted("corro.id.publish-dest.v1");
+    /// Remote-write journal identifiers (P2.3).
+    pub const ID_REMOTE_WRITE: HashDomain = HashDomain::trusted("corro.id.remote-write.v1");
+    /// Governance policy entry identifiers (P3.1).
+    pub const ID_GOV_POLICY: HashDomain = HashDomain::trusted("corro.id.gov-policy.v1");
+    /// Legal template identifiers (P3.1).
+    pub const ID_LEGAL_TEMPLATE: HashDomain = HashDomain::trusted("corro.id.legal-template.v1");
+    /// Legal sign-off identifiers (P3.1).
+    pub const ID_LEGAL_SIGNOFF: HashDomain = HashDomain::trusted("corro.id.legal-signoff.v1");
+    /// Clearance record identifiers (P3.1).
+    pub const ID_CLEARANCE: HashDomain = HashDomain::trusted("corro.id.clearance.v1");
+    /// Governance proposal identifiers (P3.1).
+    pub const ID_GOV_PROPOSAL: HashDomain = HashDomain::trusted("corro.id.gov-proposal.v1");
+    /// Governance approval identifiers (P3.1).
+    pub const ID_GOV_APPROVAL: HashDomain = HashDomain::trusted("corro.id.gov-approval.v1");
+    /// Halt event identifiers (P3.1, R-7).
+    pub const ID_HALT_EVENT: HashDomain = HashDomain::trusted("corro.id.halt-event.v1");
+    /// Resume authorization identifiers (P3.1, R-7).
+    pub const ID_RESUME_AUTH: HashDomain = HashDomain::trusted("corro.id.resume-auth.v1");
+    /// Simulation run identifiers (P3.2, R-18).
+    pub const ID_SIM_RUN: HashDomain = HashDomain::trusted("corro.id.sim-run.v1");
+    /// Simulation event identifiers (P3.2, R-18).
+    pub const ID_SIM_EVENT: HashDomain = HashDomain::trusted("corro.id.sim-event.v1");
+    /// Fleet agent identifiers (P4.1, INV-75).
+    pub const ID_AGENT: HashDomain = HashDomain::trusted("corro.id.agent.v1");
+    /// Agent enrollment token identifiers (P4.1, INV-75).
+    pub const ID_ENROLL_TOKEN: HashDomain = HashDomain::trusted("corro.id.enroll-token.v1");
+    /// Agent certificate revocation identifiers (P4.1, INV-75).
+    pub const ID_CERT_REVOCATION: HashDomain = HashDomain::trusted("corro.id.cert-revocation.v1");
+    /// Agent signed telemetry identifiers (P4.1, INV-76).
+    pub const ID_AGENT_TELEMETRY: HashDomain = HashDomain::trusted("corro.id.agent-telemetry.v1");
+    /// Signed update manifest identifiers (P4.1, INV-77).
+    pub const ID_UPDATE_MANIFEST: HashDomain = HashDomain::trusted("corro.id.update-manifest.v1");
+    /// Canary rollout plan identifiers (P4.1, INV-77).
+    pub const ID_ROLLOUT_PLAN: HashDomain = HashDomain::trusted("corro.id.rollout-plan.v1");
+    /// Detection identifiers (P4.2, INV-78).
+    pub const ID_DETECTION: HashDomain = HashDomain::trusted("corro.id.detection.v1");
+    /// Incident projection identifiers (P4.2, C18).
+    pub const ID_INCIDENT: HashDomain = HashDomain::trusted("corro.id.incident.v1");
+    /// Incident event identifiers (P4.2, C18).
+    pub const ID_INCIDENT_EVENT: HashDomain = HashDomain::trusted("corro.id.incident-event.v1");
+    /// Response operation identifiers (P4.3, C19).
+    pub const ID_RESPONSE_OP: HashDomain = HashDomain::trusted("corro.id.response-op.v1");
+    /// Response journal step identifiers (P4.3, INV-82).
+    pub const ID_RESPONSE_JOURNAL: HashDomain = HashDomain::trusted("corro.id.response-journal.v1");
+    /// Response halt fence identifiers (P4.3, INV-83).
+    pub const ID_RESPONSE_HALT: HashDomain = HashDomain::trusted("corro.id.response-halt.v1");
+    /// Cloud posture snapshot identifiers (P4.4, C20).
+    pub const ID_CLOUD_SNAPSHOT: HashDomain = HashDomain::trusted("corro.id.cloud-snapshot.v1");
+    /// Cloud posture result identifiers (P4.4, INV-84).
+    pub const ID_CLOUD_POSTURE: HashDomain = HashDomain::trusted("corro.id.cloud-posture.v1");
+    /// Projection erasure record identifiers (P4.5, INV-92).
+    pub const ID_ERASURE: HashDomain = HashDomain::trusted("corro.id.erasure.v1");
+    /// Data export job identifiers (P4.5, C24).
+    pub const ID_DATA_EXPORT: HashDomain = HashDomain::trusted("corro.id.data-export.v1");
+    /// Whole-chain tombstone identifiers (P4.5, INV-104).
+    pub const ID_CHAIN_TOMBSTONE: HashDomain = HashDomain::trusted("corro.id.chain-tombstone.v1");
+    /// Signed expiry checkpoint identifiers (P4.5, INV-104).
+    pub const ID_EXPIRY_CHECKPOINT: HashDomain =
+        HashDomain::trusted("corro.id.expiry-checkpoint.v1");
+    /// Signed agent canonical telemetry envelopes (P4.1, INV-76).
+    pub const AGENT_TELEMETRY: HashDomain = HashDomain::trusted("corro.agent.telemetry.v1");
+    /// Signed agent update manifests (P4.1, INV-77).
+    pub const AGENT_UPDATE: HashDomain = HashDomain::trusted("corro.agent.update.v1");
+    /// Signed whole-chain expiry tombstones (P4.5, INV-104).
+    pub const CHAIN_TOMBSTONE: HashDomain = HashDomain::trusted("corro.chain.tombstone.v1");
+    /// Signed whole-chain expiry checkpoints (P4.5, INV-104).
+    pub const EXPIRY_CHECKPOINT: HashDomain =
+        HashDomain::trusted("corro.chain.expiry-checkpoint.v1");
+    /// Redacted secret fingerprints (INV-31, P1.5).
+    pub const SECRET_FINGERPRINT: HashDomain = HashDomain::trusted("corro.secret.fingerprint.v1");
+    /// Multi-producer canonical run manifests (INV-59, P1.8).
+    pub const RUN_MANIFEST: HashDomain = HashDomain::trusted("corro.run-manifest.v1");
+    /// Genesis predecessor of a boundary's sync event chain.
+    pub const SYNC_GENESIS: HashDomain = HashDomain::trusted("corro.sync.genesis.v1");
+    /// Signed sync event envelope hashes.
+    pub const SYNC_EVENT: HashDomain = HashDomain::trusted("corro.sync.event.v1");
     /// Genesis predecessor of an engagement's evidence chain.
     pub const EVIDENCE_GENESIS: HashDomain = HashDomain::trusted("corro.evidence.genesis.v1");
     /// Evidence chain links.
@@ -244,6 +365,8 @@ pub mod domains {
     pub const TRUSTED_KEYS: HashDomain = HashDomain::trusted("corro.trusted-keys.v1");
     /// Signed retention policies.
     pub const RETENTION_POLICY: HashDomain = HashDomain::trusted("corro.retention-policy.v1");
+    /// Signed advisory retraction envelopes (`P2.1`, `INV-19`).
+    pub const ADVISORY_RETRACTION: HashDomain = HashDomain::trusted("corro.advisory.retraction.v1");
 
     /// Every registered domain.
     pub const ALL: &[HashDomain] = &[
@@ -255,6 +378,64 @@ pub mod domains {
         ID_JOB,
         ID_SYNC_RUN,
         ID_FINDING,
+        ID_FINDING_COMMENT,
+        ID_FINDING_RETEST,
+        ID_CLAIM,
+        ID_OIDC_LINK,
+        ID_SYNC_EVENT,
+        ID_PROJECT,
+        ID_PROJECT_SNAPSHOT,
+        ID_QUALITY_PROFILE,
+        ID_SUPPRESSION,
+        ID_REACHABILITY_VERDICT,
+        ID_REPORT,
+        ID_RISK_ACCEPTANCE,
+        ID_ADVISORY_RETRACTION,
+        ID_ADVISORY_HIT,
+        ID_CAMPAIGN,
+        ID_CAMPAIGN_SNAPSHOT,
+        ID_CAMPAIGN_DELTA,
+        ID_CAMPAIGN_SIGNOFF,
+        ID_MENTION,
+        ID_OUTBOX_EVENT,
+        ID_PUBLISH_DEST,
+        ID_REMOTE_WRITE,
+        ID_GOV_POLICY,
+        ID_LEGAL_TEMPLATE,
+        ID_LEGAL_SIGNOFF,
+        ID_CLEARANCE,
+        ID_GOV_PROPOSAL,
+        ID_GOV_APPROVAL,
+        ID_HALT_EVENT,
+        ID_RESUME_AUTH,
+        ID_SIM_RUN,
+        ID_SIM_EVENT,
+        ID_AGENT,
+        ID_ENROLL_TOKEN,
+        ID_CERT_REVOCATION,
+        ID_AGENT_TELEMETRY,
+        ID_UPDATE_MANIFEST,
+        ID_ROLLOUT_PLAN,
+        ID_DETECTION,
+        ID_INCIDENT,
+        ID_INCIDENT_EVENT,
+        ID_RESPONSE_OP,
+        ID_RESPONSE_JOURNAL,
+        ID_RESPONSE_HALT,
+        ID_CLOUD_SNAPSHOT,
+        ID_CLOUD_POSTURE,
+        ID_ERASURE,
+        ID_DATA_EXPORT,
+        ID_CHAIN_TOMBSTONE,
+        ID_EXPIRY_CHECKPOINT,
+        AGENT_TELEMETRY,
+        AGENT_UPDATE,
+        CHAIN_TOMBSTONE,
+        EXPIRY_CHECKPOINT,
+        SECRET_FINGERPRINT,
+        RUN_MANIFEST,
+        SYNC_GENESIS,
+        SYNC_EVENT,
         EVIDENCE_GENESIS,
         EVIDENCE_LINK,
         EVIDENCE_CHECKPOINT,
@@ -265,6 +446,7 @@ pub mod domains {
         PLUGIN_MANIFEST,
         TRUSTED_KEYS,
         RETENTION_POLICY,
+        ADVISORY_RETRACTION,
     ];
 }
 

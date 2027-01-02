@@ -30,9 +30,16 @@ phạm vi và khung thời gian đã cấp phép.
   kèm neo Ed25519 (`corro evidence anchor` / `verify`) và chuỗi audit append-only theo boundary
   (`corro audit verify`). Khi phát hiện giả mạo, CLI in cảnh báo `CRITICAL:` (không bị tắt bởi
   `--quiet`) và thoát với mã `6`.
-- **Quản trị vòng đời lưu giữ (Retention)**: Mức sàn theo từng class, ghi đè bằng policy đã ký bởi
-  Administrator (`corro.retention-policy.v1`) và bảo vệ legal hold kiểu fail-closed (dữ liệu
-  `custody` không bao giờ bị xóa).
+- **Quản trị vòng đời lưu giữ & dữ liệu**: Mức sàn theo từng class, ghi đè bằng policy đã ký
+  bởi Administrator (`corro.retention-policy.v1`), legal hold kiểu fail-closed, xuất dữ liệu tất
+  định theo chủ thể, xóa chỉ bảng dẫn xuất (không bao giờ sửa chuỗi bằng chứng/audit) và hết hạn
+  toàn chuỗi sau 7 năm qua tombstone + checkpoint có chữ ký.
+- **Máy chủ nhóm tự host & vận hành fleet phòng thủ**: `corro-server` tùy chọn (PostgreSQL
+  Row-Level Security, xác thực OIDC/Ed25519, đồng bộ có chữ ký, CSAF/OpenVEX, chiến dịch re-test,
+  transactional outbox, mô phỏng sự kiện tổng hợp ngoại tuyến) và `corro-agent` (gRPC mTLS qua
+  `tonic` + `rustls`, enrollment một lần, thu hồi chứng chỉ, rollout canary kèm auto-halt, tương
+  quan sự cố dạng event-sourced, phản ứng phòng thủ có đảo ngược bắt buộc và đánh giá cloud posture
+  chỉ đọc theo allowlist).
 
 ## Bắt đầu nhanh
 
@@ -94,18 +101,22 @@ Chạy `corro exit-codes` để xem bảng dạng TSV (xem
 
 | Crate | Vai trò |
 | --- | --- |
-| `corro` | Binary CLI chính kết nối handler, config, store, pipeline và plugin host |
-| `corro-kernel` | Xác thực, phân quyền Cedar, AUP, engagement, scope, window, RoE, gate (`Permit<A>`), chuỗi bằng chứng & audit |
+| `corro` | Binary CLI chính kết nối handler, config, store, pipeline, plugin host, MCP stdio host và IDE SARIF server |
+| `corro-server` | Máy chủ nhóm tự host tùy chọn HTTP/JSON (`axum`/`tower`/`sqlx`), dịch vụ gRPC mTLS cho fleet (`tonic`), xác thực OIDC/Ed25519, đồng bộ có chữ ký và phục vụ Web UI |
+| `corro-agent` | Agent runtime phòng thủ cho fleet (`tonic` + `rustls` mTLS), enrollment một lần, telemetry có chữ ký chuẩn hóa, health beacon và xác minh cập nhật chống hạ cấp |
+| `corro-kernel` | Xác thực, phân quyền Cedar, AUP, engagement, project, scope, window, RoE, gate (`Permit<A>`), claim, reachability verdict, SLA, báo cáo, quản trị, quy tắc fleet/sự cố/phản ứng/cloud/erasure, chuỗi bằng chứng & audit |
 | `corro-engine-sca` | Trình phân tích SCA `wasm32-wasip2` (`Cargo`, `npm`, `Go`, `PyPI`) |
+| `corro-engine-static` | Trình phân tích chất lượng mã tĩnh, IaC và fingerprint bí mật `wasm32-wasip2` |
 | `corro-plugin-host` | Sandbox Wasmtime component model, giới hạn tài nguyên, xác thực chữ ký và hợp đồng plugin |
 | `corro-plugin-sdk` | Hợp đồng WIT và kiểu dữ liệu SDK dùng chung với plugin |
 | `corro-advisory` | Bộ parser OSV/KEV/EPSS, đồng bộ HTTPS, so khớp phiên bản, khử alias và xếp hạng rủi ro |
-| `corro-pipeline` | Một đường thực thi duy nhất, thu thập file, hàng đợi job và provenance manifest |
-| `corro-export` | Xuất tất định CycloneDX 1.7/1.6, SPDX 2.3, SARIF 2.1.0 và JSON chuẩn hóa |
-| `corro-store` / `corro-store-sqlite` | Hợp đồng trait lưu trữ, bộ test conformance và backend SQLite forward-only |
-| `corro-config` | Schema `corro.toml` đóng, profile, retention policy có chữ ký và bộ chạy purge |
+| `corro-pipeline` | Một đường thực thi duy nhất, thu thập file, xử lý archive/OCI/SARIF/SBOM ngoài, reachability, provenance manifest và hàng đợi job |
+| `corro-export` | Xuất tất định CycloneDX 1.7/1.6, SPDX 2.3/3.0.1, SARIF 2.1.0, báo cáo HTML/Markdown/JSON, chấm điểm chất lượng SBOM và JSON chuẩn hóa |
+| `corro-store` / `corro-store-sqlite` / `corro-store-postgres` | Hợp đồng trait lưu trữ, bộ test conformance, backend SQLite cục bộ và backend PostgreSQL Row-Level Security |
+| `corro-config` | Schema `corro.toml` đóng, profile, ngưỡng confidence, retention policy có chữ ký và bộ chạy purge |
 | `corro-model` | Mã hóa JCS chuẩn hóa, framed SHA-256, timestamp, duration, PURL, từ vựng rủi ro và che giấu bí mật |
-| `xtask` | Kiểm tra layering, lint mã nguồn, xác thực schema, build plugin và đóng gói tái lập |
+| `web/` | Giao diện web chỉ đọc React + TypeScript + Vite được phục vụ bởi `corro-server` |
+| `xtask` | Kiểm tra layering, frozen migration, lint mã nguồn, schema, traceability, build plugin, xác thực trust root và đóng gói đa binary tất định |
 
 ## Tải bản dựng sẵn (Pre-built Binaries)
 
@@ -119,8 +130,11 @@ Tải gói nén theo hệ điều hành tại [GitHub Releases](https://github.c
 | macOS Intel | `x86_64-apple-darwin` | `corroborant-<ver>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `corroborant-<ver>-x86_64-pc-windows-msvc.zip` |
 
-Mỗi bản phát hành đi kèm `SHA256SUMS`, chữ ký không khóa Sigstore/cosign (`*.sigstore.json`),
-SBOM (CycloneDX/SPDX) và SLSA v1 build provenance. Xác minh trước khi sử dụng:
+Mỗi gói nén phát hành chứa đủ ba binary sản phẩm (`corro`, `corro-server`, `corro-agent`), hai
+plugin phân tích WebAssembly đã ký (`corro-engine-sca`, `corro-engine-static`), tài nguyên Web
+Console chỉ đọc (`share/corroborant/web/`), `trusted-keys.json`, giấy phép và SBOM. Bản phát hành
+cũng đi kèm `SHA256SUMS` (bao gồm cả gói nén và SBOM), chữ ký không khóa Sigstore/cosign
+(`*.sigstore.json`) và SLSA v1 build provenance. Xác minh trước khi sử dụng:
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -138,23 +152,30 @@ Cần toolchain Rust được ghim trong [`rust-toolchain.toml`](rust-toolchain.
 
 ```sh
 cargo install --locked wasm-tools --version 1.264.0
-cargo build --locked -p corro
+cargo build --locked -p corro -p corro-server -p corro-agent
 cargo xtask build-plugins --dev-key
 cargo test --workspace --locked
 cargo xtask layering
+cargo xtask migrations-frozen
 cargo xtask lint-sources
 cargo xtask schemas
+cargo xtask traceability
 ```
 
-Lệnh `build-plugins --dev-key` tạo khóa ký dev và trust root cục bộ tại `target/dev-keys/`, cài
-bundle đã ký vào `target/plugins/`. Các bản phát hành chính thức được ký ngoại tuyến trên hardware
-token (xem [`release/README.md`](release/README.md)).
+Lệnh `build-plugins --dev-key` tạo khóa ký dev và trust root cục bộ tại `target/dev-keys/`, cài cả
+hai bundle đã ký (`corro-engine-sca` và `corro-engine-static`) vào `target/plugins/`. Các bản phát
+hành chính thức được ký ngoại tuyến trên hardware token và bị chặn (fail closed) bởi
+`cargo xtask release-check --tag vX.Y.Z` cho đến khi có khóa và chữ ký ngoại tuyến (xem
+[`release/README.md`](release/README.md)).
+
+Lưu ý phạm vi: Corroborant thuần túy phòng thủ — không hỗ trợ tấn công chủ động, thực thi payload,
+đánh cắp thông tin xác thực hay né tránh phát hiện.
 
 ## Tài liệu
 
 - Bắt đầu nhanh: [Tiếng Việt](docs/quickstart.vi.md) · [English](docs/quickstart.en.md)
-- Tham chiếu: [CLI](docs/reference/cli.md) · [Mã thoát](docs/reference/exit-codes.md) · [Mã từ chối](docs/reference/refusal-codes.md) · [Sổ tay quản trị](docs/reference/governance-handbook.md)
-- Phát hành & ký ngoại tuyến: [`release/README.md`](release/README.md)
+- Tham chiếu: [CLI](docs/reference/cli.md) · [Mã thoát](docs/reference/exit-codes.md) · [Mã từ chối](docs/reference/refusal-codes.md) · [Sổ tay quản trị](docs/reference/governance-handbook.md) · [Vận hành](docs/reference/operations.md)
+- Phát hành & ký ngoại tuyến: [`release/README.md`](release/README.md) · [CI/CD & đóng gói](docs/ci-cd.md)
 - Thiết kế: [`docs/design/`](docs/design/)
 - Quyết định kiến trúc: [`docs/decisions/`](docs/decisions/)
 

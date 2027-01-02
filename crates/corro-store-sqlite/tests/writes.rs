@@ -582,11 +582,7 @@ async fn credentials_revoke_and_findings_update_in_place() {
         .push(Write::UpsertFindings {
             engagement: engagement.clone(),
             scan_run: run(ordinal),
-            findings: vec![FindingUpsert {
-                id: finding.clone(),
-                dedup_key: dedup.into(),
-                kind: "dependency".into(),
-            }],
+            findings: vec![FindingUpsert::dependency(finding.clone(), dedup.into())],
         });
         f.store
             .commit(&f.boundary, work, audit(&f, "scan.completed"))
@@ -601,7 +597,8 @@ async fn credentials_revoke_and_findings_update_in_place() {
         .unwrap();
     assert_eq!(stored.first_seen_run, run(1));
     assert_eq!(stored.last_seen_run, run(2));
-    assert_eq!(stored.version, 2);
+    // INV-37: rescanning updates last_seen_run without bumping triage version.
+    assert_eq!(stored.version, 1);
     assert_eq!(
         f.store
             .findings(&f.boundary, &engagement)
@@ -858,10 +855,20 @@ async fn checkpoint_requires_matching_evidence_link() {
     f.store
         .commit(
             &f.boundary,
-            UnitOfWork::new().with(Write::AppendEvidence {
-                expected_head: None,
-                link: link.clone(),
-            }),
+            UnitOfWork::new()
+                .with(Write::PutBlob(corro_store::BlobWrite {
+                    blake3: corro_model::Blake3Digest::from_bytes(
+                        *blake3::hash(b"hello").as_bytes(),
+                    ),
+                    sha256: sha256(b"hello"),
+                    bytes: b"hello".to_vec(),
+                    retention_class: RetentionClass::Custody,
+                    created_at: at_seconds(2),
+                }))
+                .with(Write::AppendEvidence {
+                    expected_head: None,
+                    link: link.clone(),
+                }),
             audit(&f, "evidence.seal"),
         )
         .await

@@ -11,11 +11,18 @@ namespace Corro {
         assigned_by_scheduler: Bool,
     };
 
-    action "sca.analyze", "boundary.init", "aup.accept", "engagement.create",
+    action "sca.analyze", "static.analyze", "reachability.analyze", "boundary.init", "aup.accept", "engagement.create",
         "engagement.activate", "engagement.complete", "engagement.archive", "engagement.read",
-        "scope.test", "findings.read", "sbom.export", "gate.ci", "vuln.import", "vuln.sync",
+        "scope.test", "findings.read", "findings.triage", "findings.confirm",
+        "findings.comment", "findings.assign", "findings.retest", "findings.remediate",
+        "sbom.export", "gate.ci", "vuln.import", "vuln.sync",
         "vuln.read", "evidence.verify", "evidence.anchor", "audit.verify", "retention.run",
-        "retention.load-policy"
+        "retention.load-policy", "credentials.manage", "oidc.manage", "membership.manage",
+        "sync.push", "sync.read", "job.enqueue",
+        "project.create", "project.read", "project.scan", "suppression.manage",
+        "reachability.record", "reachability.withdraw",
+        "claim.propose", "claim.verify", "claim.confirm", "confidence.manage",
+        "report.render", "report.read", "sla.manage", "sla.read"
         appliesTo {
             principal: [Principal],
             resource: [Boundary],

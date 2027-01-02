@@ -440,6 +440,12 @@ pub async fn approve_retention<S: Store>(
     }
     settings
         .approve(|shortening| {
+            // Local `RawOutput` (P30D) rules must never silently shorten server P90D floors.
+            let is_server_floor = crate::retention::floor(shortening.class)
+                .is_some_and(|class_floor| shortening.floor.seconds() > class_floor.seconds());
+            if is_server_floor {
+                return false;
+            }
             allowed
                 .get(&shortening.class)
                 .is_some_and(|authorised| authorised.seconds() <= shortening.configured.seconds())

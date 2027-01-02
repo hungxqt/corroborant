@@ -1,0 +1,30 @@
+# Corroborant CI gate configuration example (`corro gate ci --profile ci`).
+# Fails closed on incomplete coverage and emits SARIF 2.1.0 for code scanning uploads.
+
+[gate]
+skew_seconds = 0
+
+[sandbox]
+fuel = 100000000000
+memory_bytes = 1073741824
+wall_clock_ms = 300000
+output_bytes = 67108864
+
+[confidence]
+standard_bps = 7500
+proof_bps = 9500
+deterministic_bps = 9900
+
+[retention]
+raw_output = "P30D"
+tool_log = "P30D"
+raw_output_server = "P90D"
+tool_log_server = "P90D"
+finding_history = "P730D"
+custody = "P2555D"
+operational_log = "P30D"
+
+[profiles.ci]
+fail_at = "high"
+strict_coverage = true
+format = "sarif"

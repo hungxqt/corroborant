@@ -4,6 +4,7 @@
 pub mod affected;
 pub mod alias;
 pub mod catalogue;
+pub mod csaf;
 pub mod date;
 pub mod document;
 pub mod epss;

@@ -13,6 +13,7 @@ corro-model.workspace = true
 corro-store.workspace = true
 csv.workspace = true
 cvss.workspace = true
+ed25519-dalek.workspace = true
 flate2.workspace = true
 pep440_rs.workspace = true
 reqwest.workspace = true

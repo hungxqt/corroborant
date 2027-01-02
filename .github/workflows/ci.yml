@@ -4,13 +4,24 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+  schedule:
+    # Weekly Full CI drift & advisory-database check even without code changes.
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      force_full_ci:
+        description: Force Full CI across all jobs and platforms
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,136 +31,101 @@ env:
   MSRV: "1.98.0"
 
 jobs:
-  fmt:
+  detect-changes:
+    name: detect-changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.detect.outputs.mode }}
+      full_ci: ${{ steps.detect.outputs.full_ci }}
+      cargo_scope: ${{ steps.detect.outputs.cargo_scope }}
+      cargo_pkg_args: ${{ steps.detect.outputs.cargo_pkg_args }}
+      test_os_matrix: ${{ steps.detect.outputs.test_os_matrix }}
+      run_dco: ${{ steps.detect.outputs.run_dco }}
+      run_docs_checks: ${{ steps.detect.outputs.run_docs_checks }}
+      run_workflow_lint: ${{ steps.detect.outputs.run_workflow_lint }}
+      run_fmt: ${{ steps.detect.outputs.run_fmt }}
+      run_checks: ${{ steps.detect.outputs.run_checks }}
+      run_clippy: ${{ steps.detect.outputs.run_clippy }}
+      run_test: ${{ steps.detect.outputs.run_test }}
+      run_postgres: ${{ steps.detect.outputs.run_postgres }}
+      run_web: ${{ steps.detect.outputs.run_web }}
+      run_msrv: ${{ steps.detect.outputs.run_msrv }}
+      run_supply_chain: ${{ steps.detect.outputs.run_supply_chain }}
+      run_plugins_and_dogfood: ${{ steps.detect.outputs.run_plugins_and_dogfood }}
+      run_release_dry_run: ${{ steps.detect.outputs.run_release_dry_run }}
+      xtask_layering: ${{ steps.detect.outputs.xtask_layering }}
+      xtask_migrations_frozen: ${{ steps.detect.outputs.xtask_migrations_frozen }}
+      xtask_lint_sources: ${{ steps.detect.outputs.xtask_lint_sources }}
+      xtask_schemas: ${{ steps.detect.outputs.xtask_schemas }}
+      xtask_traceability: ${{ steps.detect.outputs.xtask_traceability }}
     steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt
-      - run: cargo fmt --all --check
-
-  checks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: xtask
-      - run: cargo xtask layering
-      - run: cargo xtask lint-sources
-      - run: cargo xtask schemas
-
-  clippy:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install ${{ env.TOOLCHAIN }} --profile minimal
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
-
-  msrv:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      RUSTUP_TOOLCHAIN: "1.98.0"
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$MSRV" --profile minimal
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets --locked
-
-  supply-chain:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.22.3, cargo-audit@0.23.0
-      - run: cargo deny --locked check
-      - run: cargo audit --deny warnings
-
-  plugins-and-dogfood:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --target wasm32-wasip2
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-tools@1.264.0
-      - run: cargo xtask build-plugins --dev-key
-      # The dev bundle verifies, and the real analyzer runs in the sandbox twice with equal bytes.
-      - run: cargo test -p corro-plugin-host --locked -- --ignored
-      # Real-WASM leak test against credential-bearing lockfiles and secret environment variables.
-      - run: cargo test -p corro --locked --test leak -- --ignored
-      - run: cargo build --locked -p corro
-      - name: Run corro gate ci on this repository
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          cat >"$tmp/corro.toml" <<EOF
-          data_dir = "$tmp/data"
-          [plugins]
-          dir = "$PWD/target/plugins"
-          trusted_keys = "$PWD/target/dev-keys/trusted-keys.json"
-          EOF
-          cat >"$tmp/policy.toml" <<EOF
-          schema = "corro.engagement/v1"
-          slug = "dogfood"
-          [window]
-          start = "$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
-          end = "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
-          [scope]
-          allow = [{ repository = "$PWD" }]
-          deny = []
-          [roe]
-          tool_families = ["sca"]
-          blackouts = []
-          [scan]
-          exclude = [".git", "target", "crates/corro-engine-sca/tests/fixtures", "crates/corro-testkit/fixtures"]
-          EOF
-          ./target/debug/corro --config "$tmp/corro.toml" init --non-interactive --accept-aup 1
-          id="$(./target/debug/corro --config "$tmp/corro.toml" engagement new --policy "$tmp/policy.toml")"
-          ./target/debug/corro --config "$tmp/corro.toml" engagement activate "$id"
-          ./target/debug/corro --config "$tmp/corro.toml" engagement use "$id"
-          set +e
-          ./target/debug/corro --config "$tmp/corro.toml" gate ci "$PWD" --fail-at high --format json --out "$tmp/scan.json"
-          code="$?"
-          set -e
-          echo "dogfood exit code: $code"
-          python3 -c 'import json, sys; json.load(open(sys.argv[1], "rb"))' "$tmp/scan.json"
-          # Exit 0 (pass), 3 (no advisory catalogue imported in offline CI), or 4 (findings over threshold).
-          test "$code" -eq 0 -o "$code" -eq 3 -o "$code" -eq 4
-
-  dco:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Every commit carries a DCO sign-off
+      - id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          TESTED_SHA: ${{ github.sha }}
+          FORCE_FULL_CI: ${{ inputs.force_full_ci }}
+        run: |
+          set -euo pipefail
+          base_sha=""
+          head_sha="$TESTED_SHA"
+          extra=()
+          case "$EVENT_NAME" in
+            pull_request)
+              base_sha="$PR_BASE_SHA"
+              head_sha="$PR_HEAD_SHA"
+              ;;
+            push)
+              base_sha="$PUSH_BEFORE_SHA"
+              head_sha="$TESTED_SHA"
+              ;;
+            merge_group)
+              base_sha="$MG_BASE_SHA"
+              head_sha="$MG_HEAD_SHA"
+              ;;
+            workflow_dispatch)
+              if [ "$FORCE_FULL_CI" != "false" ]; then
+                extra+=(--force-full-ci)
+              fi
+              ;;
+            schedule)
+              extra+=(--force-full-ci)
+              ;;
+          esac
+          python3 scripts/ci/detect_changes.py \
+            --event "$EVENT_NAME" \
+            --base "$base_sha" \
+            --head "$head_sha" \
+            --tested-sha "$TESTED_SHA" \
+            --plan-out ci-plan.json \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-out "$GITHUB_STEP_SUMMARY" \
+            "${extra[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-plan-${{ github.run_id }}
+          path: ci-plan.json
+          retention-days: 3
+
+  dco:
+    name: dco
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Every non-merge commit carries a DCO sign-off
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -163,3 +139,412 @@ jobs:
             fi
           done
           exit "$status"
+
+  docs-checks:
+    name: docs-checks
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_docs_checks == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify relative Markdown links, toolchain sync, SHA pins, and ci-dependencies
+        run: python3 scripts/ci/check_docs.py
+
+  workflow-lint:
+    name: workflow-lint
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_workflow_lint == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        with:
+          tool: actionlint@1.7.7
+      - name: Lint workflows, shell scripts, YAML syntax, and run CI script tests
+        run: |
+          set -euo pipefail
+          actionlint
+          shellcheck scripts/ci/*.sh
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          python3 -c 'import pathlib, yaml; [yaml.safe_load(p.read_text(encoding="utf-8")) for p in list(pathlib.Path(".github/workflows").glob("*.yml")) + list(pathlib.Path(".github/actions").rglob("*.yml"))]'
+          python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
+
+  fmt:
+    name: fmt
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_fmt == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          components: rustfmt
+          use-cache: "false"
+      - run: cargo fmt --all --check
+
+  checks:
+    name: checks
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_checks == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          prefix-key: v1-ci
+          shared-key: xtask
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run applicable xtask governance checks
+        env:
+          FULL_CI: ${{ needs.detect-changes.outputs.full_ci }}
+          DO_LAYERING: ${{ needs.detect-changes.outputs.xtask_layering }}
+          DO_MIGRATIONS: ${{ needs.detect-changes.outputs.xtask_migrations_frozen }}
+          DO_LINT_SOURCES: ${{ needs.detect-changes.outputs.xtask_lint_sources }}
+          DO_SCHEMAS: ${{ needs.detect-changes.outputs.xtask_schemas }}
+          DO_TRACEABILITY: ${{ needs.detect-changes.outputs.xtask_traceability }}
+        run: |
+          set -euo pipefail
+          if [ "$FULL_CI" = "true" ] || [ "$DO_LAYERING" = "true" ]; then
+            cargo xtask layering
+          fi
+          if [ "$FULL_CI" = "true" ] || [ "$DO_MIGRATIONS" = "true" ]; then
+            cargo xtask migrations-frozen
+          fi
+          if [ "$FULL_CI" = "true" ] || [ "$DO_LINT_SOURCES" = "true" ]; then
+            cargo xtask lint-sources
+          fi
+          if [ "$FULL_CI" = "true" ] || [ "$DO_SCHEMAS" = "true" ]; then
+            cargo xtask schemas
+          fi
+          if [ "$FULL_CI" = "true" ] || [ "$DO_TRACEABILITY" = "true" ]; then
+            cargo xtask traceability
+          fi
+
+  web:
+    name: web
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build, lint, and typecheck read-only Web UI
+        working-directory: web
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-dist-${{ github.run_id }}
+          path: web/dist
+          retention-days: 1
+
+  clippy:
+    name: clippy
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_clippy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          components: clippy
+          prefix-key: v1-ci
+          shared-key: clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run Clippy on impacted scope
+        env:
+          CARGO_SCOPE: ${{ needs.detect-changes.outputs.cargo_scope }}
+          CARGO_PKG_ARGS: ${{ needs.detect-changes.outputs.cargo_pkg_args }}
+        run: |
+          set -euo pipefail
+          if [ "$CARGO_SCOPE" = "packages" ] && [ -n "$CARGO_PKG_ARGS" ]; then
+            read -r -a pkg_args <<<"$CARGO_PKG_ARGS"
+            cargo clippy "${pkg_args[@]}" --all-targets --locked -- -D warnings
+          else
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+          fi
+
+  test:
+    name: test (${{ matrix.os }})
+    needs: [detect-changes, web]
+    if: >-
+      always()
+      && needs.detect-changes.result == 'success'
+      && (needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_test == 'true')
+      && (needs.web.result == 'success' || needs.web.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJson(needs.detect-changes.outputs.test_os_matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.web.result == 'success'
+        with:
+          name: web-dist-${{ github.run_id }}
+          path: web/dist
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          prefix-key: v1-ci
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run Rust tests on impacted scope
+        shell: bash
+        env:
+          CARGO_SCOPE: ${{ needs.detect-changes.outputs.cargo_scope }}
+          CARGO_PKG_ARGS: ${{ needs.detect-changes.outputs.cargo_pkg_args }}
+        run: |
+          set -euo pipefail
+          if [ "$CARGO_SCOPE" = "packages" ] && [ -n "$CARGO_PKG_ARGS" ]; then
+            read -r -a pkg_args <<<"$CARGO_PKG_ARGS"
+            cargo test "${pkg_args[@]}" --locked
+          else
+            cargo test --workspace --locked
+          fi
+
+  postgres:
+    name: postgres
+    needs: [detect-changes, web]
+    if: >-
+      always()
+      && needs.detect-changes.result == 'success'
+      && (needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_postgres == 'true')
+      && (needs.web.result == 'success' || needs.web.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      pg:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres_pw
+          POSTGRES_DB: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.web.result == 'success'
+        with:
+          name: web-dist-${{ github.run_id }}
+          path: web/dist
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          prefix-key: v1-ci
+          shared-key: postgres
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Provision separated PostgreSQL roles
+        run: |
+          set -euo pipefail
+          PGPASSWORD=postgres_pw psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres <<'SQL'
+          CREATE ROLE corro_migrator LOGIN PASSWORD 'migrator_pw' NOSUPERUSER NOBYPASSRLS CREATEDB;
+          CREATE ROLE corro_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOBYPASSRLS;
+          CREATE ROLE corro_halt_advancer LOGIN PASSWORD 'halt_pw' NOSUPERUSER NOBYPASSRLS;
+          CREATE ROLE corro_bypass LOGIN PASSWORD 'bypass_pw' NOSUPERUSER BYPASSRLS;
+          CREATE DATABASE corro OWNER corro_migrator;
+          GRANT ALL PRIVILEGES ON DATABASE corro TO corro_migrator;
+          SQL
+      - name: Run PostgreSQL conformance, RLS, and cross-tenant HTTP tests
+        env:
+          CORRO_TEST_PG_MIGRATOR_URL: postgres://corro_migrator:migrator_pw@127.0.0.1:5432/corro
+          CORRO_TEST_PG_APP_URL: postgres://corro_app:app_pw@127.0.0.1:5432/corro
+          CORRO_TEST_PG_ADMIN_URL: postgres://postgres:postgres_pw@127.0.0.1:5432/corro
+          CORRO_TEST_PG_BYPASS_URL: postgres://corro_bypass:bypass_pw@127.0.0.1:5432/corro
+          CORRO_TEST_PG_HALT_URL: postgres://corro_halt_advancer:halt_pw@127.0.0.1:5432/corro
+        run: |
+          cargo test -p corro-store-postgres --locked --test postgres_rls -- --nocapture
+          cargo test -p corro-server --locked --test server_integration postgres_server_cross_tenant_http_isolation -- --nocapture
+
+  msrv:
+    name: msrv
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_msrv == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.98.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.MSRV }}
+          prefix-key: v1-ci
+          shared-key: msrv-1.98
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check MSRV compatibility on impacted scope
+        env:
+          CARGO_SCOPE: ${{ needs.detect-changes.outputs.cargo_scope }}
+          CARGO_PKG_ARGS: ${{ needs.detect-changes.outputs.cargo_pkg_args }}
+        run: |
+          set -euo pipefail
+          if [ "$CARGO_SCOPE" = "packages" ] && [ -n "$CARGO_PKG_ARGS" ]; then
+            read -r -a pkg_args <<<"$CARGO_PKG_ARGS"
+            cargo check "${pkg_args[@]}" --all-targets --locked
+          else
+            cargo check --workspace --all-targets --locked
+          fi
+
+  supply-chain:
+    name: supply-chain
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_supply_chain == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          use-cache: "false"
+          tools: cargo-deny@0.22.3,cargo-audit@0.23.0
+      - run: cargo deny --locked check
+      - run: cargo audit --deny warnings
+
+  plugins-and-dogfood:
+    name: plugins-and-dogfood
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_plugins_and_dogfood == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          targets: wasm32-wasip2
+          prefix-key: v1-ci
+          shared-key: plugins
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          tools: wasm-tools@1.264.0
+      - run: cargo xtask build-plugins --dev-key
+      - run: cargo xtask trust-verify --trusted-keys target/dev-keys/trusted-keys.json --plugins-dir target/plugins
+      - run: cargo test -p corro-plugin-host --locked -- --ignored
+      - run: cargo test -p corro --locked --test leak -- --ignored
+      - run: cargo build --locked -p corro -p corro-server -p corro-agent
+      - name: Run isolated CLI dogfood check
+        run: bash scripts/ci/dogfood.sh
+      - name: Remove dev signing keys before cache post-save
+        if: always()
+        run: rm -rf target/dev-keys target/plugins
+
+  release-dry-run:
+    name: release-dry-run
+    needs: [detect-changes, web]
+    if: >-
+      always()
+      && needs.detect-changes.result == 'success'
+      && (needs.detect-changes.outputs.full_ci == 'true' || needs.detect-changes.outputs.run_release_dry_run == 'true')
+      && (needs.web.result == 'success' || needs.web.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.web.result == 'success'
+        with:
+          name: web-dist-${{ github.run_id }}
+          path: web/dist
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          targets: wasm32-wasip2
+          prefix-key: v1-ci
+          shared-key: release-dry-run
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          tools: wasm-tools@1.264.0
+      - name: Deterministic packaging, out-of-workspace verify, and fail-closed release-check
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/sbom" "$tmp/out1" "$tmp/out2"
+          printf '%s' '{"bomFormat":"CycloneDX","specVersion":"1.7","serialNumber":"urn:uuid:00000000-0000-4000-8000-000000000001","version":1,"components":[]}' >"$tmp/sbom/dryrun.cdx.json"
+          cargo xtask build-plugins --dev-key
+          cargo build --locked -p corro -p corro-server -p corro-agent
+          ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          tgt="x86_64-unknown-linux-gnu"
+          epoch="$(git log -1 --format=%ct)"
+          web_args=()
+          if [ -d web/dist ]; then
+            web_args=(--web-dist web/dist)
+          fi
+          cargo xtask package --version "$ver" --target "$tgt" --bin-dir target/debug --plugins-dir target/plugins --trusted-keys target/dev-keys/trusted-keys.json "${web_args[@]}" --sbom-dir "$tmp/sbom" --source-date-epoch "$epoch" --out "$tmp/out1"
+          cargo xtask package --version "$ver" --target "$tgt" --bin-dir target/debug --plugins-dir target/plugins --trusted-keys target/dev-keys/trusted-keys.json "${web_args[@]}" --sbom-dir "$tmp/sbom" --source-date-epoch "$epoch" --out "$tmp/out2"
+          arch="corroborant-${ver}-${tgt}.tar.gz"
+          cmp "$tmp/out1/$arch" "$tmp/out2/$arch"
+          cargo xtask release-manifest --dist-dir "$tmp/out1" --version "$ver" --commit "$SHA"
+          cargo xtask verify-package --dist-dir "$tmp/out1" --archive "$arch" --work-dir "$tmp/corro verify space"
+          python3 scripts/ci/publish_release.py --tag "v${ver}" --dist-dir "$tmp/out1" --dry-run >/dev/null
+          if cargo xtask release-check --tag v0.1.0; then
+            echo "::error::stable release-check must fail closed without enrolled trust root"
+            exit 1
+          fi
+          cargo xtask release-check --tag "v${ver}"
+      - name: Remove dev signing keys before cache post-save
+        if: always()
+        run: rm -rf target/dev-keys target/plugins
+
+  ci-required:
+    name: ci-required
+    if: always()
+    needs:
+      - detect-changes
+      - dco
+      - docs-checks
+      - workflow-lint
+      - fmt
+      - checks
+      - clippy
+      - test
+      - postgres
+      - web
+      - msrv
+      - supply-chain
+      - plugins-and-dogfood
+      - release-dry-run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: ci-plan-${{ github.run_id }}
+          path: .ci-plan
+      - name: Evaluate every job result against ci-plan.json (fail-closed)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DETECT_RESULT: ${{ needs.detect-changes.result }}
+          JOB_RESULTS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/evaluate_required.py \
+            --plan .ci-plan/ci-plan.json \
+            --event "$EVENT_NAME" \
+            --detect-result "$DETECT_RESULT" \
+            --summary-out "$GITHUB_STEP_SUMMARY"

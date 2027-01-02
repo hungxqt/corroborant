@@ -95,11 +95,15 @@ impl RunError {
     }
 }
 
-/// Adds the contract's own imports to the linker: the type-only `types` interface.
+/// Adds the contracts' type-only imports to the linker.
 pub(crate) fn add_contract_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     linker.instance(&format!(
         "corroborant:sca/types@{}",
         corro_plugin_sdk::SCA_CONTRACT_VERSION
+    ))?;
+    linker.instance(&format!(
+        "corroborant:static-analysis/types@{}",
+        corro_plugin_sdk::STATIC_CONTRACT_VERSION
     ))?;
     Ok(())
 }

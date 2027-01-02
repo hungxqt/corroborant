@@ -3,19 +3,22 @@
 
 use corro_model::{
     AuditLink, AuditOutcome, Blake3Digest, BoundaryId, ChainHead, Digest32, EngagementId, EpssPcm,
-    EvidenceLink, FindingId, JobId, PrincipalId, RetentionClass, ScanRunId, SyncRunId,
-    UtcTimestamp,
+    EvidenceLink, FindingClass, FindingId, JobId, PrincipalId, RemediationStatus, RetentionClass,
+    RetestOutcome, ScanRunId, SyncRunId, UtcTimestamp,
 };
 use corro_store::{
     AdvisoryAffected, AdvisoryRevisionRecord, AdvisorySourceKind, AdvisorySourceRecord,
-    AffectedRevision, AupAcceptance, Blob, BoundaryRecord, CatalogueVersions, ComponentEdge,
-    ComponentRecord, CoverageEntry, CoverageStatus, CredentialKind, CredentialRecord,
-    EngagementRecord, EpssRecord, EvidenceCheckpoint, FindingRecord, JobKind, JobRecord, JobState,
-    KevEntry, KevRecord, LegalHoldRecord, MatchStatus, PrincipalKind, PrincipalRecord,
+    AffectedRevision, AupAcceptance, Blob, BoundaryMembershipRecord, BoundaryRecord,
+    CatalogueVersions, ComponentEdge, ComponentRecord, CoverageEntry, CoverageStatus,
+    CredentialKind, CredentialRecord, EngagementRecord, EpssRecord, EvidenceCheckpoint,
+    FindingAssignmentRecord, FindingCommentRecord, FindingHistoryRecord, FindingRecord,
+    FindingRetestRecord, JobKind, JobRecord, JobState, KevEntry, KevRecord, LegalHoldRecord,
+    MatchStatus, MembershipStatus, OidcLinkRecord, PrincipalKind, PrincipalRecord,
     ProducerManifestRecord, RankingItem, RankingRecord, RetentionPolicyRecord, RevisionHead, Role,
-    ScanRunRecord, ScanStatus, SourceState, SourceStatus, StoreError, StoreResult, SyncRunRecord,
-    SyncStatus, VulnMatch,
+    ScanRunRecord, ScanStatus, SourceState, SourceStatus, StoreError, StoreResult,
+    SyncCursorRecord, SyncEventRecord, SyncRunRecord, SyncStatus, VulnMatch,
 };
+use sqlx::Row;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 
 use crate::codec::{self, db_error};
@@ -743,11 +746,21 @@ pub(crate) async fn matches(
 
 macro_rules! finding_columns {
     () => {
-        "id, engagement_id, dedup_key, kind, status, first_seen_run, last_seen_run, version"
+        "id, engagement_id, dedup_key, kind, status, first_seen_run, last_seen_run, version, \
+         class, remediation_status, reopen_count, assignee_id, proposed_by, proposed_by_machine, \
+         confirmed_by, confirmed_confidence_bps, priority_score, updated_at"
     };
 }
 
 fn finding_row(row: &SqliteRow) -> StoreResult<FindingRecord> {
+    let bps = row
+        .try_get::<Option<i64>, _>("confirmed_confidence_bps")
+        .map_err(|e| integrity(format!("confirmed_confidence_bps: {e}")))?
+        .map(|v| u16::try_from(v).map_err(|e| integrity(format!("confirmed_confidence_bps: {e}"))))
+        .transpose()?;
+    let proposed_by_machine = codec::uint(row, "proposed_by_machine")? != 0;
+    let reopen_count = codec::uint32(row, "reopen_count")?;
+    let priority_score = u8::try_from(codec::uint(row, "priority_score")?).map_err(integrity)?;
     Ok(FindingRecord {
         id: codec::finding_id(row, "id")?,
         engagement: codec::engagement_id(row, "engagement_id")?,
@@ -757,6 +770,16 @@ fn finding_row(row: &SqliteRow) -> StoreResult<FindingRecord> {
         first_seen_run: codec::scan_run_id(row, "first_seen_run")?,
         last_seen_run: codec::scan_run_id(row, "last_seen_run")?,
         version: codec::uint(row, "version")?,
+        class: codec::named(row, "class", FindingClass::parse)?,
+        remediation_status: codec::named(row, "remediation_status", RemediationStatus::parse)?,
+        reopen_count,
+        assignee: codec::opt_principal_id(row, "assignee_id")?,
+        proposed_by: codec::opt_principal_id(row, "proposed_by")?,
+        proposed_by_machine,
+        confirmed_by: codec::opt_principal_id(row, "confirmed_by")?,
+        confirmed_confidence_bps: bps,
+        priority_score,
+        updated_at: codec::opt_timestamp(row, "updated_at")?,
     })
 }
 
@@ -779,8 +802,8 @@ pub(crate) async fn findings(
     rows.iter().map(finding_row).collect()
 }
 
-pub(crate) async fn finding(
-    pool: &SqlitePool,
+pub(crate) async fn finding_in(
+    conn: &mut SqliteConnection,
     boundary: &BoundaryId,
     finding: &FindingId,
 ) -> StoreResult<Option<FindingRecord>> {
@@ -791,10 +814,145 @@ pub(crate) async fn finding(
     ))
     .bind(boundary.as_str())
     .bind(finding.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .map_err(db_error)?;
     row.as_ref().map(finding_row).transpose()
+}
+
+pub(crate) async fn finding(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    finding: &FindingId,
+) -> StoreResult<Option<FindingRecord>> {
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    finding_in(&mut conn, boundary, finding).await
+}
+
+pub(crate) async fn finding_history(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    finding: &FindingId,
+) -> StoreResult<Vec<FindingHistoryRecord>> {
+    let rows = sqlx::query(
+        "SELECT finding_id, seq, version, actor_id, event_kind, from_status, to_status, \
+         detail_jcs, at FROM finding_history \
+         WHERE boundary_id = ? AND finding_id = ? ORDER BY seq",
+    )
+    .bind(boundary.as_str())
+    .bind(finding.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(FindingHistoryRecord {
+                finding: codec::finding_id(row, "finding_id")?,
+                seq: codec::uint(row, "seq")?,
+                version: codec::uint(row, "version")?,
+                actor: codec::principal_id(row, "actor_id")?,
+                event_kind: codec::text(row, "event_kind")?,
+                from_status: codec::opt_text(row, "from_status")?,
+                to_status: codec::opt_text(row, "to_status")?,
+                detail_jcs: codec::jcs_text(row, "detail_jcs")?,
+                at: codec::timestamp(row, "at")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn finding_comments(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    finding: &FindingId,
+) -> StoreResult<Vec<FindingCommentRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, finding_id, author_id, body, created_at FROM finding_comment \
+         WHERE boundary_id = ? AND finding_id = ? ORDER BY created_at, id",
+    )
+    .bind(boundary.as_str())
+    .bind(finding.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(FindingCommentRecord {
+                id: codec::finding_comment_id(row, "id")?,
+                finding: codec::finding_id(row, "finding_id")?,
+                author: codec::principal_id(row, "author_id")?,
+                body: codec::text(row, "body")?,
+                created_at: codec::timestamp(row, "created_at")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn finding_retests(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    finding: &FindingId,
+) -> StoreResult<Vec<FindingRetestRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, finding_id, actor_id, outcome, confidence_bps, evidence_seq, note, recorded_at \
+         FROM finding_retest WHERE boundary_id = ? AND finding_id = ? ORDER BY recorded_at, id",
+    )
+    .bind(boundary.as_str())
+    .bind(finding.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            let confidence_bps = row
+                .try_get::<Option<i64>, _>("confidence_bps")
+                .map_err(|e| integrity(format!("confidence_bps: {e}")))?
+                .map(|v| u16::try_from(v).map_err(|e| integrity(format!("confidence_bps: {e}"))))
+                .transpose()?;
+            let evidence_seq = row
+                .try_get::<Option<i64>, _>("evidence_seq")
+                .map_err(|e| integrity(format!("evidence_seq: {e}")))?
+                .map(|v| u64::try_from(v).map_err(|e| integrity(format!("evidence_seq: {e}"))))
+                .transpose()?;
+            Ok(FindingRetestRecord {
+                id: codec::finding_retest_id(row, "id")?,
+                finding: codec::finding_id(row, "finding_id")?,
+                actor: codec::principal_id(row, "actor_id")?,
+                outcome: codec::named(row, "outcome", RetestOutcome::parse)?,
+                confidence_bps,
+                evidence_seq,
+                note: codec::opt_text(row, "note")?,
+                recorded_at: codec::timestamp(row, "recorded_at")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn finding_assignments(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    finding: &FindingId,
+) -> StoreResult<Vec<FindingAssignmentRecord>> {
+    let rows = sqlx::query(
+        "SELECT finding_id, seq, assignee_id, assigned_by, assigned_at FROM finding_assignment \
+         WHERE boundary_id = ? AND finding_id = ? ORDER BY seq",
+    )
+    .bind(boundary.as_str())
+    .bind(finding.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(FindingAssignmentRecord {
+                finding: codec::finding_id(row, "finding_id")?,
+                seq: codec::uint(row, "seq")?,
+                assignee: codec::opt_principal_id(row, "assignee_id")?,
+                assigned_by: codec::principal_id(row, "assigned_by")?,
+                assigned_at: codec::timestamp(row, "assigned_at")?,
+            })
+        })
+        .collect()
 }
 
 pub(crate) async fn ranking(
@@ -1321,4 +1479,177 @@ pub(crate) async fn legal_holds(
             })
         })
         .collect()
+}
+
+pub(crate) async fn credentials(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<CredentialRecord>> {
+    let rows = sqlx::query(
+        "SELECT key_sha256, principal_id, kind, created_at, revoked_at FROM credential \
+         WHERE boundary_id = ? ORDER BY created_at, key_sha256",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(CredentialRecord {
+                key_sha256: codec::digest(row, "key_sha256")?,
+                principal: codec::principal_id(row, "principal_id")?,
+                kind: codec::named(row, "kind", CredentialKind::parse)?,
+                created_at: codec::timestamp(row, "created_at")?,
+                revoked_at: codec::opt_timestamp(row, "revoked_at")?,
+            })
+        })
+        .collect()
+}
+
+fn oidc_link_row(row: &SqliteRow) -> StoreResult<OidcLinkRecord> {
+    Ok(OidcLinkRecord {
+        id: codec::oidc_link_id(row, "id")?,
+        issuer: codec::text(row, "issuer")?,
+        subject: codec::text(row, "subject")?,
+        principal: codec::principal_id(row, "principal_id")?,
+        linked_by: codec::principal_id(row, "linked_by")?,
+        created_at: codec::timestamp(row, "created_at")?,
+        revoked_at: codec::opt_timestamp(row, "revoked_at")?,
+    })
+}
+
+pub(crate) async fn oidc_links(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<OidcLinkRecord>> {
+    let rows = sqlx::query(
+        "SELECT id, issuer, subject, principal_id, linked_by, created_at, revoked_at \
+         FROM oidc_link WHERE boundary_id = ? ORDER BY created_at, id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter().map(oidc_link_row).collect()
+}
+
+pub(crate) async fn oidc_link_by_subject(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    issuer: &str,
+    subject: &str,
+) -> StoreResult<Option<OidcLinkRecord>> {
+    let row = sqlx::query(
+        "SELECT id, issuer, subject, principal_id, linked_by, created_at, revoked_at \
+         FROM oidc_link WHERE boundary_id = ? AND issuer = ? AND subject = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(issuer)
+    .bind(subject)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(oidc_link_row).transpose()
+}
+
+pub(crate) async fn memberships(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+) -> StoreResult<Vec<BoundaryMembershipRecord>> {
+    let rows = sqlx::query(
+        "SELECT principal_id, status, added_by, created_at, removed_at \
+         FROM boundary_membership WHERE boundary_id = ? ORDER BY principal_id",
+    )
+    .bind(boundary.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(BoundaryMembershipRecord {
+                principal: codec::principal_id(row, "principal_id")?,
+                status: codec::named(row, "status", MembershipStatus::parse)?,
+                added_by: codec::principal_id(row, "added_by")?,
+                created_at: codec::timestamp(row, "created_at")?,
+                removed_at: codec::opt_timestamp(row, "removed_at")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn sync_head_in(
+    conn: &mut SqliteConnection,
+    boundary: &BoundaryId,
+) -> StoreResult<Option<ChainHead>> {
+    let row = sqlx::query(
+        "SELECT seq, event_hash AS link_hash FROM sync_event \
+         WHERE boundary_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(boundary.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error)?;
+    row.as_ref().map(head_row).transpose()
+}
+
+pub(crate) async fn sync_events(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    from_seq: u64,
+    limit: u32,
+) -> StoreResult<Vec<SyncEventRecord>> {
+    let rows = sqlx::query(
+        "SELECT seq, event_id, prev_hash, event_hash, schema_version, kind, payload_jcs, \
+         signer_fp, signature, created_at, tsa_token_der \
+         FROM sync_event WHERE boundary_id = ? AND seq >= ? ORDER BY seq LIMIT ?",
+    )
+    .bind(boundary.as_str())
+    .bind(codec::int(from_seq)?)
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok(SyncEventRecord {
+                seq: codec::uint(row, "seq")?,
+                event_id: codec::sync_event_id(row, "event_id")?,
+                prev_hash: codec::digest(row, "prev_hash")?,
+                event_hash: codec::digest(row, "event_hash")?,
+                schema_version: codec::uint32(row, "schema_version")?,
+                kind: codec::text(row, "kind")?,
+                payload_jcs: codec::jcs_text(row, "payload_jcs")?,
+                signer_fp: codec::text(row, "signer_fp")?,
+                signature: codec::bytes(row, "signature")?,
+                created_at: codec::timestamp(row, "created_at")?,
+                tsa_token_der: codec::opt_bytes(row, "tsa_token_der")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn sync_cursor(
+    pool: &SqlitePool,
+    boundary: &BoundaryId,
+    peer_id: &str,
+) -> StoreResult<Option<SyncCursorRecord>> {
+    let row = sqlx::query(
+        "SELECT peer_id, last_seq, last_event_hash, updated_at \
+         FROM sync_cursor WHERE boundary_id = ? AND peer_id = ?",
+    )
+    .bind(boundary.as_str())
+    .bind(peer_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    row.as_ref()
+        .map(|row| {
+            Ok(SyncCursorRecord {
+                peer_id: codec::text(row, "peer_id")?,
+                last_seq: codec::uint(row, "last_seq")?,
+                last_event_hash: codec::digest(row, "last_event_hash")?,
+                updated_at: codec::timestamp(row, "updated_at")?,
+            })
+        })
+        .transpose()
 }

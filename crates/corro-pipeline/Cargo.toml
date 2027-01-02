@@ -15,10 +15,12 @@ corro-kernel.workspace = true
 corro-model.workspace = true
 corro-plugin-sdk.workspace = true
 corro-store.workspace = true
+flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+zip.workspace = true
 
 [dev-dependencies]
 corro-store-sqlite.workspace = true

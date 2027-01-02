@@ -17,7 +17,10 @@ use sha2::{Digest, Sha256};
 
 use crate::plugins::{hex, target_directory};
 
-/// The package and binary that a release ships.
+/// All product binaries shipped in a release (`R-19`: 3/4 budget).
+pub const PRODUCTS: &[&str] = &["corro", "corro-server", "corro-agent"];
+
+/// Default product binary.
 pub const PRODUCT: &str = "corro";
 
 /// Command-line options of `dist` and `repro-check`.
@@ -25,17 +28,20 @@ pub const PRODUCT: &str = "corro";
 pub struct Options {
     /// Target triple.
     pub target: String,
+    /// Package/binary names to build (defaults to `["corro"]`).
+    pub packages: Vec<String>,
     /// Build through `cargo auditable`.
     pub auditable: bool,
-    /// Where `dist` copies the binary.
+    /// Where `dist` copies the binaries.
     pub out: Option<PathBuf>,
 }
 
 impl Options {
-    /// Parses `--target <triple> [--out <dir>] [--no-auditable]`.
+    /// Parses `--target <triple> [--package <name> | --all-products] [--out <dir>] [--no-auditable]`.
     pub fn parse(args: &[&str]) -> Result<Self, String> {
         let mut options = Self {
             target: String::new(),
+            packages: Vec::new(),
             auditable: true,
             out: None,
         };
@@ -44,6 +50,20 @@ impl Options {
             match *arg {
                 "--target" => {
                     options.target = args.next().ok_or("--target needs a triple")?.to_string();
+                }
+                "--package" => {
+                    let pkg = args.next().ok_or("--package needs a crate name")?;
+                    if !PRODUCTS.contains(pkg) {
+                        return Err(format!(
+                            "unknown product package `{pkg}`; expected one of {PRODUCTS:?}"
+                        ));
+                    }
+                    if !options.packages.iter().any(|p| p == *pkg) {
+                        options.packages.push((*pkg).to_owned());
+                    }
+                }
+                "--all-products" => {
+                    options.packages = PRODUCTS.iter().map(|s| (*s).to_owned()).collect();
                 }
                 "--out" => {
                     options.out = Some(PathBuf::from(args.next().ok_or("--out needs a path")?));
@@ -54,6 +74,9 @@ impl Options {
         }
         if options.target.is_empty() {
             return Err("--target <triple> is required".to_owned());
+        }
+        if options.packages.is_empty() {
+            options.packages.push(PRODUCT.to_owned());
         }
         Ok(options)
     }
@@ -141,82 +164,97 @@ fn source_date_epoch(root: &Path) -> Result<String, String> {
     Ok(epoch)
 }
 
-/// Builds the release binary for `options.target` into `target_dir`.
-pub fn build(root: &Path, target_dir: &Path, options: &Options) -> Result<Built, String> {
+/// Builds the requested release binaries for `options.target` into `target_dir`.
+pub fn build_all(root: &Path, target_dir: &Path, options: &Options) -> Result<Vec<Built>, String> {
     let root = plain_absolute(root)?;
     fs::create_dir_all(target_dir)
         .map_err(|error| format!("cannot create {}: {error}", target_dir.display()))?;
     let target_dir = plain_absolute(target_dir)?;
     let home = cargo_home().and_then(|home| plain_absolute(&home).ok());
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
-    command.current_dir(&root);
-    if options.auditable {
-        command.arg("auditable");
+    let mut built = Vec::with_capacity(options.packages.len());
+    for pkg in &options.packages {
+        let mut command = Command::new(&cargo);
+        command.current_dir(&root);
+        if options.auditable {
+            command.arg("auditable");
+        }
+        command
+            .args(["build", "--profile", "dist", "--locked", "--package", pkg])
+            .args(["--bin", pkg, "--target", &options.target, "--target-dir"])
+            .arg(&target_dir)
+            .env_remove("RUSTFLAGS")
+            .env("SOURCE_DATE_EPOCH", source_date_epoch(&root)?);
+        for (name, value) in reproducible_env(&root, &target_dir, home.as_deref(), &options.target)
+        {
+            command.env(name, value);
+        }
+        let status = command
+            .status()
+            .map_err(|error| format!("cannot run cargo: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "the dist build of {pkg} for {} failed",
+                options.target
+            ));
+        }
+        let name = if options.target.contains("-windows-") {
+            format!("{pkg}.exe")
+        } else {
+            pkg.clone()
+        };
+        let binary = target_dir.join(&options.target).join("dist").join(name);
+        let bytes = fs::read(&binary)
+            .map_err(|error| format!("cannot read {}: {error}", binary.display()))?;
+        built.push(Built {
+            binary,
+            sha256: hex(&Sha256::digest(&bytes)),
+        });
     }
-    command
-        .args([
-            "build",
-            "--profile",
-            "dist",
-            "--locked",
-            "--package",
-            PRODUCT,
-        ])
-        .args([
-            "--bin",
-            PRODUCT,
-            "--target",
-            &options.target,
-            "--target-dir",
-        ])
-        .arg(&target_dir)
-        .env_remove("RUSTFLAGS")
-        .env("SOURCE_DATE_EPOCH", source_date_epoch(&root)?);
-    for (name, value) in reproducible_env(&root, &target_dir, home.as_deref(), &options.target) {
-        command.env(name, value);
+    Ok(built)
+}
+
+/// Builds the first release binary in `options` for `options.target` into `target_dir`.
+pub fn build(root: &Path, target_dir: &Path, options: &Options) -> Result<Built, String> {
+    build_all(root, target_dir, options)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no product package selected".to_owned())
+}
+
+/// `cargo xtask dist` (supports single or `--all-products`).
+pub fn dist_all(root: &Path, options: &Options) -> Result<Vec<Built>, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let target_dir = target_directory(&cargo, root)?;
+    let built = build_all(root, &target_dir, options)?;
+    if let Some(out) = &options.out {
+        fs::create_dir_all(out)
+            .map_err(|error| format!("cannot create {}: {error}", out.display()))?;
+        let mut copied = Vec::with_capacity(built.len());
+        for item in built {
+            let name = item
+                .binary
+                .file_name()
+                .ok_or("the binary has no file name")?;
+            let copy = out.join(name);
+            fs::copy(&item.binary, &copy)
+                .map_err(|error| format!("cannot copy to {}: {error}", copy.display()))?;
+            copied.push(Built {
+                binary: copy,
+                sha256: item.sha256,
+            });
+        }
+        return Ok(copied);
     }
-    let status = command
-        .status()
-        .map_err(|error| format!("cannot run cargo: {error}"))?;
-    if !status.success() {
-        return Err(format!("the dist build for {} failed", options.target));
-    }
-    let name = if options.target.contains("-windows-") {
-        format!("{PRODUCT}.exe")
-    } else {
-        PRODUCT.to_owned()
-    };
-    let binary = target_dir.join(&options.target).join("dist").join(name);
-    let bytes =
-        fs::read(&binary).map_err(|error| format!("cannot read {}: {error}", binary.display()))?;
-    Ok(Built {
-        binary,
-        sha256: hex(&Sha256::digest(&bytes)),
-    })
+    Ok(built)
 }
 
 /// `cargo xtask dist`.
 pub fn dist(root: &Path, options: &Options) -> Result<Built, String> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let target_dir = target_directory(&cargo, root)?;
-    let built = build(root, &target_dir, options)?;
-    if let Some(out) = &options.out {
-        fs::create_dir_all(out)
-            .map_err(|error| format!("cannot create {}: {error}", out.display()))?;
-        let name = built
-            .binary
-            .file_name()
-            .ok_or("the binary has no file name")?;
-        let copy = out.join(name);
-        fs::copy(&built.binary, &copy)
-            .map_err(|error| format!("cannot copy to {}: {error}", copy.display()))?;
-        return Ok(Built {
-            binary: copy,
-            sha256: built.sha256,
-        });
-    }
-    Ok(built)
+    dist_all(root, options)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no product package selected".to_owned())
 }
 
 /// `cargo xtask repro-check`: two builds in two target directories, one SHA-256.
@@ -252,9 +290,27 @@ mod tests {
             Options::parse(&["--target", "x86_64-unknown-linux-musl", "--no-auditable"]),
             Ok(Options {
                 target: "x86_64-unknown-linux-musl".to_owned(),
+                packages: vec!["corro".to_owned()],
                 auditable: false,
                 out: None,
             })
+        );
+        assert_eq!(
+            Options::parse(&["--target", "x86_64-unknown-linux-musl", "--all-products"]),
+            Ok(Options {
+                target: "x86_64-unknown-linux-musl".to_owned(),
+                packages: vec![
+                    "corro".to_owned(),
+                    "corro-server".to_owned(),
+                    "corro-agent".to_owned(),
+                ],
+                auditable: true,
+                out: None,
+            })
+        );
+        assert!(
+            Options::parse(&["--target", "x86_64-unknown-linux-musl", "--package", "nope"])
+                .is_err()
         );
     }
 

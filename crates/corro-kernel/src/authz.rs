@@ -56,6 +56,18 @@ pub enum Operation {
     ScopeTest,
     /// Read findings.
     FindingsRead,
+    /// Transition finding triage state.
+    FindingsTriage,
+    /// Confirm or publish a finding through the shared confirmation gate (INV-39).
+    FindingsConfirm,
+    /// Add a comment on a finding.
+    FindingsComment,
+    /// Assign or unassign a finding.
+    FindingsAssign,
+    /// Record an individual re-test on a finding (INV-40).
+    FindingsRetest,
+    /// Update independent remediation status on a finding (INV-64).
+    FindingsRemediate,
     /// Export an SBOM.
     SbomExport,
     /// Run the CI gate.
@@ -76,11 +88,51 @@ pub enum Operation {
     RetentionRun,
     /// Load a retention policy.
     RetentionLoadPolicy,
+    /// Enrol, rotate or revoke credentials (P1.3).
+    CredentialsManage,
+    /// Manage admin-linked OIDC subject bindings (P1.3).
+    OidcManage,
+    /// Add or remove boundary memberships (P1.3).
+    MembershipManage,
+    /// Push signed sync events into a boundary (P1.4).
+    SyncPush,
+    /// Read signed sync status and events (P1.4).
+    SyncRead,
+    /// Enqueue a background scan job (enqueue-only posture, C2, P1.3).
+    JobEnqueue,
+    /// Create or update a long-lived project (P1.5, INV-33).
+    ProjectCreate,
+    /// Read projects, snapshots, and quality measures (P1.5).
+    ProjectRead,
+    /// Trigger a project code-assurance scan snapshot (P1.5).
+    ProjectScan,
+    /// Create or revoke keep-and-flag suppressions (P1.5, INV-32).
+    SuppressionManage,
+    /// Record an independent reachability verdict (P1.6).
+    ReachabilityRecord,
+    /// Withdraw a reachability verdict with audit (P1.6, INV-27).
+    ReachabilityWithdraw,
+    /// Propose a bounded typed claim (P1.7, INV-42).
+    ClaimPropose,
+    /// Independently verify a claim (P1.7, INV-43).
+    ClaimVerify,
+    /// Confirm a claim through the human confirmation gate (P1.7, INV-1).
+    ClaimConfirm,
+    /// Raise confidence threshold bars (P1.7, INV-44).
+    ConfidenceManage,
+    /// Render a deterministic report from persisted state (P1.8, INV-53).
+    ReportRender,
+    /// Read rendered reports (P1.8).
+    ReportRead,
+    /// Manage SLA overrides and risk acceptances (P1.8, INV-62..64).
+    SlaManage,
+    /// Read SLA status and deadlines (P1.8).
+    SlaRead,
 }
 
 impl Operation {
     /// Every operation.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 45] = [
         Self::BoundaryInit,
         Self::AupAccept,
         Self::EngagementCreate,
@@ -90,6 +142,12 @@ impl Operation {
         Self::EngagementRead,
         Self::ScopeTest,
         Self::FindingsRead,
+        Self::FindingsTriage,
+        Self::FindingsConfirm,
+        Self::FindingsComment,
+        Self::FindingsAssign,
+        Self::FindingsRetest,
+        Self::FindingsRemediate,
         Self::SbomExport,
         Self::GateCi,
         Self::VulnImport,
@@ -100,6 +158,26 @@ impl Operation {
         Self::AuditVerify,
         Self::RetentionRun,
         Self::RetentionLoadPolicy,
+        Self::CredentialsManage,
+        Self::OidcManage,
+        Self::MembershipManage,
+        Self::SyncPush,
+        Self::SyncRead,
+        Self::JobEnqueue,
+        Self::ProjectCreate,
+        Self::ProjectRead,
+        Self::ProjectScan,
+        Self::SuppressionManage,
+        Self::ReachabilityRecord,
+        Self::ReachabilityWithdraw,
+        Self::ClaimPropose,
+        Self::ClaimVerify,
+        Self::ClaimConfirm,
+        Self::ConfidenceManage,
+        Self::ReportRender,
+        Self::ReportRead,
+        Self::SlaManage,
+        Self::SlaRead,
     ];
 
     /// Stable action name, as audited and as named in the Cedar policy.
@@ -114,6 +192,12 @@ impl Operation {
             Self::EngagementRead => "engagement.read",
             Self::ScopeTest => "scope.test",
             Self::FindingsRead => "findings.read",
+            Self::FindingsTriage => "findings.triage",
+            Self::FindingsConfirm => "findings.confirm",
+            Self::FindingsComment => "findings.comment",
+            Self::FindingsAssign => "findings.assign",
+            Self::FindingsRetest => "findings.retest",
+            Self::FindingsRemediate => "findings.remediate",
             Self::SbomExport => "sbom.export",
             Self::GateCi => "gate.ci",
             Self::VulnImport => "vuln.import",
@@ -124,6 +208,26 @@ impl Operation {
             Self::AuditVerify => "audit.verify",
             Self::RetentionRun => "retention.run",
             Self::RetentionLoadPolicy => "retention.load-policy",
+            Self::CredentialsManage => "credentials.manage",
+            Self::OidcManage => "oidc.manage",
+            Self::MembershipManage => "membership.manage",
+            Self::SyncPush => "sync.push",
+            Self::SyncRead => "sync.read",
+            Self::JobEnqueue => "job.enqueue",
+            Self::ProjectCreate => "project.create",
+            Self::ProjectRead => "project.read",
+            Self::ProjectScan => "project.scan",
+            Self::SuppressionManage => "suppression.manage",
+            Self::ReachabilityRecord => "reachability.record",
+            Self::ReachabilityWithdraw => "reachability.withdraw",
+            Self::ClaimPropose => "claim.propose",
+            Self::ClaimVerify => "claim.verify",
+            Self::ClaimConfirm => "claim.confirm",
+            Self::ConfidenceManage => "confidence.manage",
+            Self::ReportRender => "report.render",
+            Self::ReportRead => "report.read",
+            Self::SlaManage => "sla.manage",
+            Self::SlaRead => "sla.read",
         }
     }
 
@@ -639,7 +743,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::action::ScaAnalyze;
+    use crate::action::{ReachabilityAnalyze, ScaAnalyze, StaticAnalyze};
 
     fn boundary() -> BoundaryId {
         BoundaryId::parse("bnd-00000000000000000000000000000000").unwrap()
@@ -710,11 +814,11 @@ mod tests {
 
     #[test]
     fn every_operation_and_action_is_in_the_policy_and_schema() {
-        for name in Operation::ALL
-            .iter()
-            .map(|op| op.name())
-            .chain([ScaAnalyze::NAME])
-        {
+        for name in Operation::ALL.iter().map(|op| op.name()).chain([
+            ScaAnalyze::NAME,
+            StaticAnalyze::NAME,
+            ReachabilityAnalyze::NAME,
+        ]) {
             let quoted = format!("Corro::Action::\"{name}\"");
             assert!(
                 POLICY_TEXT.contains(&quoted),
@@ -730,6 +834,7 @@ mod tests {
     #[test]
     fn roles_hold_their_permissions() {
         let analyst = principal(PrincipalKind::Human, &[Role::Analyst]);
+        let reviewer = principal(PrincipalKind::Human, &[Role::Reviewer]);
         let viewer = principal(PrincipalKind::Human, &[Role::Viewer]);
         let admin = principal(PrincipalKind::Human, &[Role::Administrator]);
         let key = |p: &Principal| credential(p, CredentialKind::LocalKey);
@@ -738,6 +843,11 @@ mod tests {
             decide(&analyst, &key(&analyst), Operation::EngagementArchive).unwrap_err(),
             "permission-denied"
         );
+        assert_eq!(
+            decide(&analyst, &key(&analyst), Operation::FindingsConfirm).unwrap_err(),
+            "permission-denied"
+        );
+        assert!(decide(&reviewer, &key(&reviewer), Operation::FindingsConfirm).is_ok());
         assert!(decide(&viewer, &key(&viewer), Operation::FindingsRead).is_ok());
         assert_eq!(
             decide(&viewer, &key(&viewer), Operation::EngagementCreate).unwrap_err(),

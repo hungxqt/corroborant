@@ -8,22 +8,43 @@
 //! authorisation being checked.
 
 pub mod action;
+pub mod advisory_intel;
 pub mod audit;
 pub mod aup;
 pub mod authn;
 pub mod authz;
+pub mod campaign;
+pub mod claim;
+pub mod cloud_posture;
+pub mod data_governance;
 pub mod engagement;
 pub mod evidence;
+pub mod finding;
+pub mod fleet;
 pub mod gate;
+pub mod governance;
 pub mod identity;
+pub mod incident;
+pub mod notifications;
+pub mod p2;
+pub mod p4;
 pub mod permit;
 pub mod policy;
+pub mod project;
+pub mod publishing;
+pub mod reachability;
 pub mod refusal;
+pub mod report;
+pub mod response;
 pub mod roe;
+pub mod scheduler;
 pub mod scope;
+pub mod sla;
+pub mod sync;
+pub mod tsa;
 pub mod window;
 
-pub use action::{Action, ScaAnalyze};
+pub use action::{Action, ReachabilityAnalyze, ScaAnalyze, StaticAnalyze};
 pub use authn::{Authenticated, authenticate};
 pub use authz::{Authorization, Authorized, Authorizer, Operation, ResourceRef, Scheduled};
 pub use gate::{EngagementSnapshot, ExecutionGate, SandboxProbe, SandboxReady, TargetBinding};

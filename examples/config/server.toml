@@ -1,0 +1,27 @@
+# Corroborant self-hosted team server configuration example (`corro-server --config ...`).
+# Provide database credentials via `CORRO_DATABASE_URL` instead of writing secrets here.
+# Provide OIDC issuer/JWKS, trusted update keys, and trusted advisory keys via CLI flags or env vars.
+
+[gate]
+skew_seconds = 0
+
+[confidence]
+# Raise-only basis-point thresholds (standard: 7500..=9900, proof: 9500..=9900, deterministic: 9900).
+standard_bps = 7500
+proof_bps = 9500
+deterministic_bps = 9900
+
+[retention]
+raw_output = "P30D"
+tool_log = "P30D"
+raw_output_server = "P90D"
+tool_log_server = "P90D"
+finding_history = "P730D"
+custody = "P2555D"
+operational_log = "P30D"
+
+[server]
+bind = "127.0.0.1:8080"
+max_body_bytes = 16777216
+# tsa_url = "https://tsa.example.invalid/timestamp"
+# web_dist_dir = "/opt/corroborant/share/corroborant/web"

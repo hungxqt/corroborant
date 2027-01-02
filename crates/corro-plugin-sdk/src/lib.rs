@@ -1,8 +1,16 @@
 //! Plugin contract for Corroborant analyzers.
 //!
-//! The authoritative contract is the WIT package in `wit/sca.wit`. This crate
-//! exposes its version and plain Rust mirrors of its types, so analyzer logic
-//! can be tested natively and compiled to a WebAssembly component (M5).
+//! The authoritative contracts are the WIT packages in `wit/sca.wit` and
+//! `wit-static/static.wit`. This crate exposes their versions and plain Rust
+//! mirrors of their types, so analyzer logic can be tested natively and
+//! compiled to WebAssembly components (M5, P1.5).
+
+pub mod static_analysis;
+
+pub use static_analysis::{
+    STATIC_CONTRACT_VERSION, STATIC_WIT, StaticCategory, StaticCoverageGap, StaticFinding,
+    StaticGapReason, StaticOutput, StaticSeverity,
+};
 
 /// Version of the `corroborant:sca` WIT package.
 pub const SCA_CONTRACT_VERSION: &str = "0.1.0";

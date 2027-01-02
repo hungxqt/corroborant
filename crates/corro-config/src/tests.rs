@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use corro_model::Ecosystem;
 
 use super::raw::{
-    RawAdvisory, RawGate, RawOsv, RawPlugins, RawProfile, RawRetention, RawSandbox, RawSource,
+    RawAdvisory, RawConfidence, RawGate, RawOsv, RawPlugins, RawProfile, RawRetention, RawSandbox,
+    RawServer, RawSource,
 };
 use super::*;
 
@@ -75,9 +76,24 @@ fn every_key() -> RawConfig {
         }),
         retention: Some(RawRetention {
             raw_output: Some(CanonDuration::from_days(30)),
+            tool_log: Some(CanonDuration::from_days(30)),
+            raw_output_server: Some(CanonDuration::from_days(90)),
+            tool_log_server: Some(CanonDuration::from_days(90)),
             finding_history: Some(CanonDuration::from_days(730)),
             custody: Some(CanonDuration::from_days(2555)),
             operational_log: Some(CanonDuration::from_days(30)),
+        }),
+        confidence: Some(RawConfidence {
+            standard_bps: Some(7500),
+            proof_bps: Some(9500),
+            deterministic_bps: Some(9900),
+        }),
+        server: Some(RawServer {
+            bind: Some("127.0.0.1:8080".into()),
+            database_url: Some("postgres://corro_app@127.0.0.1:5432/corro".into()),
+            max_body_bytes: Some(16_777_216),
+            tsa_url: Some("https://tsa.example/timestamp".into()),
+            web_dist_dir: Some(PathBuf::from("/web")),
         }),
         profiles: Some(BTreeMap::from([(
             "x".to_owned(),
@@ -112,6 +128,7 @@ fn the_reference_file_is_a_valid_configuration_of_the_defaults() {
     assert_eq!(config.gate, defaults.gate);
     assert_eq!(config.sandbox, defaults.sandbox);
     assert_eq!(config.advisory, defaults.advisory);
+    assert_eq!(config.confidence, defaults.confidence);
     let (in_file, default) = (
         config.retention.approve(|_| false).unwrap(),
         defaults.retention.approve(|_| false).unwrap(),
@@ -119,6 +136,9 @@ fn the_reference_file_is_a_valid_configuration_of_the_defaults() {
     for class in RetentionClass::ALL {
         assert_eq!(in_file.duration(class), default.duration(class), "{class}");
     }
+    assert_eq!(in_file.tool_log(), default.tool_log());
+    assert_eq!(in_file.raw_output_server(), default.raw_output_server());
+    assert_eq!(in_file.tool_log_server(), default.tool_log_server());
     assert_eq!(
         config.profile(Some("nightly")).unwrap(),
         Profile {
@@ -316,5 +336,117 @@ fn relative_or_empty_paths_and_url_credentials_are_refused_without_leaking_secre
 
     assert!(
         Config::parse("[advisory.osv]\nurl = \"https://mirror.example/osv?token=xyz\"").is_err()
+    );
+}
+
+#[test]
+fn server_settings_validate_bounds_and_schemes() {
+    assert!(Config::parse("[server]\nmax_body_bytes = 512").is_err());
+    assert!(Config::parse("[server]\nmax_body_bytes = 100000000").is_err());
+    assert!(Config::parse("[server]\ntsa_url = \"http://remote.example/tsa\"").is_err());
+    assert!(Config::parse("[server]\ndatabase_url = \"sqlite:///tmp/x.db\"").is_err());
+    assert!(Config::parse("[server]\nweb_dist_dir = \"relative/web\"").is_err());
+    let ok = Config::parse(
+        "[server]\nbind = \"127.0.0.1:9000\"\nmax_body_bytes = 4096\ntsa_url = \"http://127.0.0.1:9999/tsa\"",
+    )
+    .unwrap();
+    assert_eq!(ok.server.bind, "127.0.0.1:9000");
+    assert_eq!(ok.server.max_body_bytes, 4096);
+}
+
+#[test]
+fn confidence_and_extra_retention_enforce_raise_only_floors() {
+    assert!(Config::parse("[confidence]\nstandard_bps = 7499").is_err());
+    assert!(Config::parse("[confidence]\nproof_bps = 9499").is_err());
+    assert!(Config::parse("[confidence]\ndeterministic_bps = 9800").is_err());
+    assert!(Config::parse("[confidence]\nstandard_bps = 9600\nproof_bps = 9500").is_err());
+    let raised = Config::parse("[confidence]\nstandard_bps = 8000\nproof_bps = 9700").unwrap();
+    assert_eq!(raised.confidence.standard_bps, 8000);
+    assert_eq!(raised.confidence.proof_bps, 9700);
+    assert_eq!(raised.confidence.deterministic_bps, 9900);
+
+    let shortened_extra = Config::parse(
+        "[retention]\ntool_log = \"P14D\"\nraw_output_server = \"P30D\"\ntool_log_server = \"P45D\"",
+    )
+    .unwrap();
+    assert!(matches!(
+        shortened_extra.retention.approve(|_| false),
+        Err(ConfigError::RetentionBelowFloor {
+            key: "raw_output_server",
+            class: RetentionClass::RawOutput,
+            ..
+        })
+    ));
+    let approved_extra = shortened_extra
+        .retention
+        .approve(|s| s.class == RetentionClass::RawOutput)
+        .unwrap();
+    assert_eq!(approved_extra.tool_log(), CanonDuration::from_days(14));
+    assert_eq!(
+        approved_extra.raw_output_server(),
+        CanonDuration::from_days(30)
+    );
+    assert_eq!(
+        approved_extra.tool_log_server(),
+        CanonDuration::from_days(45)
+    );
+
+    let ok = Config::parse(
+        "[retention]\ntool_log = \"P45D\"\nraw_output_server = \"P120D\"\ntool_log_server = \"P120D\"",
+    )
+    .unwrap();
+    let approved_ok = ok.retention.approve(|_| false).unwrap();
+    assert_eq!(approved_ok.tool_log(), CanonDuration::from_days(45));
+    assert_eq!(
+        approved_ok.raw_output_server(),
+        CanonDuration::from_days(120)
+    );
+    assert_eq!(approved_ok.tool_log_server(), CanonDuration::from_days(120));
+}
+
+#[test]
+fn p5_confidence_server_debug_and_url_spoof_boundaries() {
+    // Exact boundary values for confidence thresholds (INV-44).
+    assert!(Config::parse("[confidence]\nstandard_bps = 7499").is_err());
+    assert!(Config::parse("[confidence]\nstandard_bps = 7500").is_ok());
+    assert!(Config::parse("[confidence]\nstandard_bps = 9900\nproof_bps = 9900").is_ok());
+    assert!(Config::parse("[confidence]\nstandard_bps = 9901").is_err());
+    assert!(Config::parse("[confidence]\nproof_bps = 9499").is_err());
+    assert!(Config::parse("[confidence]\nproof_bps = 9500").is_ok());
+    assert!(Config::parse("[confidence]\nproof_bps = 9901").is_err());
+    assert!(Config::parse("[confidence]\ndeterministic_bps = 9900").is_ok());
+    assert!(Config::parse("[confidence]\ndeterministic_bps = 9901").is_err());
+
+    // Server raw_output_server P90D floor exact boundary.
+    let p89 = Config::parse("[retention]\nraw_output_server = \"P89D\"").unwrap();
+    assert!(matches!(
+        p89.retention.approve(|_| false),
+        Err(ConfigError::RetentionBelowFloor {
+            key: "raw_output_server",
+            ..
+        })
+    ));
+    let p90 = Config::parse("[retention]\nraw_output_server = \"P90D\"").unwrap();
+    assert!(p90.retention.approve(|_| false).is_ok());
+
+    // Prefix-spoofed loopback URL must be rejected.
+    assert!(Config::parse("[server]\ntsa_url = \"http://127.0.0.1.evil.example/tsa\"").is_err());
+
+    // ServerSettings Debug must mask embedded URL credentials even when constructed directly.
+    let direct = ServerSettings {
+        bind: "127.0.0.1:8080".to_owned(),
+        database_url: Some("postgres://corro_app:TopSecretPW99@127.0.0.1:5432/corro".to_owned()),
+        max_body_bytes: 16 * 1024 * 1024,
+        tsa_url: Some("https://tsa_user:TsaSecretPW88@tsa.example/ts".to_owned()),
+        web_dist_dir: None,
+    };
+    let direct_dbg = format!("{direct:?}");
+    assert!(
+        !direct_dbg.contains("TopSecretPW99"),
+        "Debug leaked db pw: {direct_dbg}"
+    );
+    assert!(
+        !direct_dbg.contains("TsaSecretPW88"),
+        "Debug leaked tsa pw: {direct_dbg}"
     );
 }

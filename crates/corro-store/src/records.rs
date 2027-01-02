@@ -2,8 +2,12 @@
 //! exactly one boundary; the boundary is passed separately to every store call.
 
 use corro_model::{
-    Blake3Digest, Digest32, EngagementId, EngagementStatus, EpssPcm, FindingId, JobId, PrincipalId,
-    Purl, RetentionClass, ScanRunId, SyncRunId, UtcTimestamp,
+    Blake3Digest, ClaimClass, ClaimId, ClaimStatus, Digest32, EngagementId, EngagementStatus,
+    EpssPcm, FindingClass, FindingCommentId, FindingId, FindingRetestId, JobId, OidcLinkId,
+    PrincipalId, ProjectId, ProjectSnapshotId, Purl, QualityProfileId, QualityRating,
+    ReachabilityVerdictId, ReachabilityVerdictStatus, RemediationStatus, ReportId, RetentionClass,
+    RetestOutcome, RiskAcceptanceId, ScanRunId, SlaTier, SuppressionId, SyncEventId, SyncRunId,
+    UndecidedReason, UtcTimestamp,
 };
 
 /// Defines a closed set of names stored as kebab-case text.
@@ -59,6 +63,9 @@ named_enum!(
         LocalKey => "local-key",
         /// The bootstrap credential of the deployment operator.
         BootstrapLocal => "bootstrap-local",
+        /// In-memory credential kind derived from a verified admin-linked OIDC subject (INV-90, P1.3).
+        /// Never stored in the `credential` table.
+        OidcFederated => "oidc-federated",
     }
 );
 
@@ -167,6 +174,16 @@ named_enum!(
         Succeeded => "succeeded",
         /// Finished with an error.
         Failed => "failed",
+    }
+);
+
+named_enum!(
+    /// Status of a boundary membership (P1.3).
+    MembershipStatus {
+        /// Active member of the boundary.
+        Active => "active",
+        /// Removed from the boundary.
+        Removed => "removed",
     }
 );
 
@@ -339,6 +356,11 @@ pub struct VulnMatch {
 }
 
 /// A finding to insert or update in place.
+///
+/// On rescan (conflict on `(boundary_id, engagement_id, dedup_key)`), the store
+/// updates only `last_seen_run` and `priority_score`, preserving `id`, triage
+/// status, remediation status, reopen count, assignee, confirmation fields, and
+/// optimistic-concurrency `version` (INV-37).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindingUpsert {
     /// Identifier, derived from the engagement and the dedup key.
@@ -347,6 +369,29 @@ pub struct FindingUpsert {
     pub dedup_key: String,
     /// Kind, `dependency` in P0.
     pub kind: String,
+    /// Finding classification (defaults to actionable third-party).
+    pub class: FindingClass,
+    /// Optional proposing principal.
+    pub proposed_by: Option<PrincipalId>,
+    /// Whether a machine actor proposed this finding (forces proof bar in INV-39).
+    pub proposed_by_machine: bool,
+    /// Bounded priority score (`1..=100`).
+    pub priority_score: u8,
+}
+
+impl FindingUpsert {
+    /// Convenience constructor for dependency findings discovered by SCA.
+    pub fn dependency(id: FindingId, dedup_key: String) -> Self {
+        Self {
+            id,
+            dedup_key,
+            kind: "dependency".to_owned(),
+            class: FindingClass::ActionableThirdParty,
+            proposed_by: None,
+            proposed_by_machine: false,
+            priority_score: 1,
+        }
+    }
 }
 
 /// A stored finding.
@@ -360,7 +405,7 @@ pub struct FindingRecord {
     pub dedup_key: String,
     /// Kind.
     pub kind: String,
-    /// Triage status; `new` in P0.
+    /// Triage status (`new`, `triaging`, `confirmed`, `remediated`, `accepted-not-a-problem`, `reopened`, `not-reproduced`).
     pub status: String,
     /// First run that found it.
     pub first_seen_run: ScanRunId,
@@ -368,6 +413,100 @@ pub struct FindingRecord {
     pub last_seen_run: ScanRunId,
     /// Version for optimistic concurrency.
     pub version: u64,
+    /// Classification controlling aggregate totals.
+    pub class: FindingClass,
+    /// Independent remediation lifecycle status (INV-64).
+    pub remediation_status: RemediationStatus,
+    /// Number of times this finding exited a terminal state via `reopened` (INV-38).
+    pub reopen_count: u32,
+    /// Currently assigned principal, if any.
+    pub assignee: Option<PrincipalId>,
+    /// Principal that proposed the finding, if recorded.
+    pub proposed_by: Option<PrincipalId>,
+    /// Whether the finding originated from a machine proposal.
+    pub proposed_by_machine: bool,
+    /// Human principal that confirmed the finding via the confirmation gate.
+    pub confirmed_by: Option<PrincipalId>,
+    /// Confidence basis points (`0..=10000`) recorded at confirmation.
+    pub confirmed_confidence_bps: Option<u16>,
+    /// Bounded priority score (`1..=100`).
+    pub priority_score: u8,
+    /// Last triage/assignment/remediation update timestamp.
+    pub updated_at: Option<UtcTimestamp>,
+}
+
+/// An immutable history event on a finding (INV-38).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingHistoryRecord {
+    /// Finding identifier.
+    pub finding: FindingId,
+    /// Monotonic per-finding sequence number starting at 1.
+    pub seq: u64,
+    /// Finding version after this event.
+    pub version: u64,
+    /// Actor that caused the event.
+    pub actor: PrincipalId,
+    /// Stable event kind (e.g. `triage.transition`, `remediation.set`, `assign`, `retest.record`).
+    pub event_kind: String,
+    /// Previous status, when applicable.
+    pub from_status: Option<String>,
+    /// New status, when applicable.
+    pub to_status: Option<String>,
+    /// Canonical JSON details.
+    pub detail_jcs: String,
+    /// Event timestamp.
+    pub at: UtcTimestamp,
+}
+
+/// An append-only comment on a finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingCommentRecord {
+    /// Deterministic comment identifier.
+    pub id: FindingCommentId,
+    /// Finding identifier.
+    pub finding: FindingId,
+    /// Author principal.
+    pub author: PrincipalId,
+    /// Redacted comment body.
+    pub body: String,
+    /// Creation timestamp.
+    pub created_at: UtcTimestamp,
+}
+
+/// An append-only re-test record on a finding (INV-40, R-5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingRetestRecord {
+    /// Deterministic re-test identifier.
+    pub id: FindingRetestId,
+    /// Finding identifier.
+    pub finding: FindingId,
+    /// Principal recording the re-test.
+    pub actor: PrincipalId,
+    /// Outcome (`remediated`, `reproduced`, `not-reproduced`).
+    pub outcome: RetestOutcome,
+    /// Optional confidence basis points (`0..=10000`).
+    pub confidence_bps: Option<u16>,
+    /// Optional evidence link sequence number backing the re-test.
+    pub evidence_seq: Option<u64>,
+    /// Optional redacted note.
+    pub note: Option<String>,
+    /// Timestamp when the re-test was recorded.
+    pub recorded_at: UtcTimestamp,
+}
+
+/// An append-only assignment record on a finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingAssignmentRecord {
+    /// Finding identifier.
+    pub finding: FindingId,
+    /// Monotonic sequence number per finding.
+    pub seq: u64,
+    /// Assigned principal (`None` for unassign).
+    pub assignee: Option<PrincipalId>,
+    /// Principal who performed the assignment.
+    pub assigned_by: PrincipalId,
+    /// Assignment timestamp.
+    pub assigned_at: UtcTimestamp,
 }
 
 /// One ranked finding.
@@ -722,6 +861,408 @@ pub struct LegalHoldRecord {
     pub placed_at: UtcTimestamp,
     /// Release time, once released.
     pub released_at: Option<UtcTimestamp>,
+}
+
+/// An admin-linked OIDC `(issuer, subject)` bound to a principal (INV-90, P1.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OidcLinkRecord {
+    /// Identifier (`oidc-…`).
+    pub id: OidcLinkId,
+    /// Exact OIDC issuer string.
+    pub issuer: String,
+    /// Exact OIDC subject (`sub`) claim.
+    pub subject: String,
+    /// Bound principal in the boundary.
+    pub principal: PrincipalId,
+    /// Administrator principal who created the link.
+    pub linked_by: PrincipalId,
+    /// Creation time.
+    pub created_at: UtcTimestamp,
+    /// Revocation time, once unlinked.
+    pub revoked_at: Option<UtcTimestamp>,
+}
+
+/// Membership record in a team boundary (P1.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundaryMembershipRecord {
+    /// Member principal.
+    pub principal: PrincipalId,
+    /// Membership status (`active` or `removed`).
+    pub status: MembershipStatus,
+    /// Administrator principal who added the member.
+    pub added_by: PrincipalId,
+    /// Addition time.
+    pub created_at: UtcTimestamp,
+    /// Removal time, when removed.
+    pub removed_at: Option<UtcTimestamp>,
+}
+
+/// Signed append-only synchronization event envelope (P1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncEventRecord {
+    /// Strictly contiguous 1-based sequence number in the boundary.
+    pub seq: u64,
+    /// Deterministic event identifier (`sev-…`).
+    pub event_id: SyncEventId,
+    /// Hash of the predecessor event (or genesis).
+    pub prev_hash: Digest32,
+    /// Canonical framed SHA-256 hash of this event.
+    pub event_hash: Digest32,
+    /// Event payload schema version.
+    pub schema_version: u32,
+    /// Event kind name.
+    pub kind: String,
+    /// Canonical JSON payload.
+    pub payload_jcs: String,
+    /// SHA-256 fingerprint of the Ed25519 signer public key.
+    pub signer_fp: String,
+    /// Detached Ed25519 signature over `event_hash`.
+    pub signature: Vec<u8>,
+    /// Event timestamp.
+    pub created_at: UtcTimestamp,
+    /// Optional DER-encoded RFC 3161 timestamp token.
+    pub tsa_token_der: Option<Vec<u8>>,
+}
+
+/// Synchronization cursor for a peer in a boundary (P1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncCursorRecord {
+    /// Peer identifier.
+    pub peer_id: String,
+    /// Last contiguous applied sequence number.
+    pub last_seq: u64,
+    /// Event hash at `last_seq`.
+    pub last_event_hash: Digest32,
+    /// Last update timestamp.
+    pub updated_at: UtcTimestamp,
+}
+
+/// Long-lived project independent of any engagement (P1.5, INV-33).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRecord {
+    /// Deterministic project identifier (`prj-…`).
+    pub id: ProjectId,
+    /// Unique lowercase kebab-case slug within the boundary.
+    pub slug: String,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Optional credential-free HTTPS Git URL (INV-34).
+    pub repo_url: Option<String>,
+    /// Default tracked branch.
+    pub default_branch: String,
+    /// Creation timestamp.
+    pub created_at: UtcTimestamp,
+    /// Archive timestamp, if archived.
+    pub archived_at: Option<UtcTimestamp>,
+}
+
+/// Quality profile defining ruleset thresholds (P1.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualityProfileRecord {
+    /// Profile identifier (`qpr-…`).
+    pub id: QualityProfileId,
+    /// Unique profile name within boundary.
+    pub name: String,
+    /// Canonical JSON rule definitions.
+    pub rules_jcs: String,
+    /// SHA-256 hash of `rules_jcs`.
+    pub rules_sha256: Digest32,
+    /// Creation timestamp.
+    pub created_at: UtcTimestamp,
+}
+
+/// Immutable branch-scoped project snapshot (P1.5, C5-C7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSnapshotRecord {
+    /// Snapshot identifier (`snp-…`).
+    pub id: ProjectSnapshotId,
+    /// Owning project.
+    pub project: ProjectId,
+    /// Branch name.
+    pub branch: String,
+    /// Commit SHA or deterministic tree digest string.
+    pub commit_sha: String,
+    /// `full-baseline` or `changed-lines` (`changed-lines` never replaces baseline).
+    pub kind: String,
+    /// Optional quality profile used.
+    pub quality_profile: Option<QualityProfileId>,
+    /// Deterministic quality rating (`A`..`E`).
+    pub rating: QualityRating,
+    /// Informational SBOM quality score (`0..=100`, never blocks CI gate).
+    pub sbom_quality_score: u8,
+    /// Coverage status (`complete` or `partial`).
+    pub coverage_status: CoverageStatus,
+    /// Canonical JSON summary.
+    pub summary_jcs: String,
+    /// Creation timestamp.
+    pub created_at: UtcTimestamp,
+}
+
+/// Quality metric row attached to a snapshot (P1.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualityMeasureRecord {
+    /// Snapshot identifier.
+    pub snapshot: ProjectSnapshotId,
+    /// Metric key (e.g. `sast.high`, `secrets.count`, `coverage.gaps`).
+    pub metric_key: String,
+    /// Integer metric value.
+    pub metric_value: i64,
+    /// Optional rating letter (`A`..`E`).
+    pub rating: Option<String>,
+}
+
+/// Redacted secret detection fingerprint (INV-31, never stores plaintext secret).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretFingerprintRecord {
+    /// Row identifier.
+    pub id: String,
+    /// Optional project ID.
+    pub project: Option<ProjectId>,
+    /// Optional engagement ID.
+    pub engagement: Option<EngagementId>,
+    /// Detection rule ID.
+    pub rule_id: String,
+    /// Domain-separated SHA-256 fingerprint of the secret.
+    pub fingerprint_sha256: Digest32,
+    /// Relative POSIX path.
+    pub rel_path: String,
+    /// 1-indexed line number.
+    pub line_no: u32,
+    /// Masked redacted preview.
+    pub redacted_preview: String,
+    /// Detection timestamp.
+    pub detected_at: UtcTimestamp,
+}
+
+/// SPDX licence risk finding for an inventoried component (P1.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenceFindingRecord {
+    /// Row identifier.
+    pub id: String,
+    /// Associated scan run identifier.
+    pub scan_run: ScanRunId,
+    /// Component PURL string.
+    pub purl: String,
+    /// SPDX licence identifier or expression.
+    pub spdx_licence: String,
+    /// Risk category (`permissive`, `weak-copyleft`, `strong-copyleft`, `unknown`).
+    pub risk_category: String,
+    /// Source manifest path.
+    pub source_path: String,
+}
+
+/// External SBOM import provenance row (P1.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SbomImportRecord {
+    /// Row identifier.
+    pub id: String,
+    /// Optional associated project.
+    pub project: Option<ProjectId>,
+    /// Format (`cyclonedx`, `spdx23`, `spdx301`).
+    pub format: String,
+    /// Spec version string.
+    pub spec_version: String,
+    /// SHA-256 digest of imported document bytes.
+    pub doc_sha256: Digest32,
+    /// Number of imported components.
+    pub component_count: u64,
+    /// Informational SBOM quality score (`0..=100`).
+    pub sbom_quality_score: u8,
+    /// Import timestamp.
+    pub imported_at: UtcTimestamp,
+}
+
+/// Keep-and-flag finding suppression (INV-32: exempts CI gate exit 4 only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingSuppressionRecord {
+    /// Suppression identifier (`sup-…`).
+    pub id: SuppressionId,
+    /// Target finding.
+    pub finding: FindingId,
+    /// Human-readable justification.
+    pub reason: String,
+    /// Principal creating suppression.
+    pub created_by: PrincipalId,
+    /// Creation timestamp.
+    pub created_at: UtcTimestamp,
+    /// Optional expiry timestamp.
+    pub expires_at: Option<UtcTimestamp>,
+    /// Optional revocation timestamp.
+    pub revoked_at: Option<UtcTimestamp>,
+}
+
+/// Append-only reachability verdict with supersession/withdrawal (P1.6, INV-24..29).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachabilityVerdictRecord {
+    /// Verdict identifier (`rch-…`).
+    pub id: ReachabilityVerdictId,
+    /// Target finding.
+    pub finding: FindingId,
+    /// Package PURL string.
+    pub purl: String,
+    /// Verdict status (`reachable`, `not-reachable`, `undecided`, `withdrawn`).
+    pub status: ReachabilityVerdictStatus,
+    /// Optional machine-readable undecided reason.
+    pub undecided_reason: Option<UndecidedReason>,
+    /// Optional supporting evidence SHA-256.
+    pub evidence_sha256: Option<Digest32>,
+    /// Complete cache key SHA-256.
+    pub cache_key_sha256: Digest32,
+    /// Previous verdict superseded by this record, if any (INV-26).
+    pub supersedes_id: Option<ReachabilityVerdictId>,
+    /// Withdrawal reason, when status is `withdrawn` (INV-27).
+    pub withdrawn_reason: Option<String>,
+    /// Actor recording or withdrawing the verdict.
+    pub recorded_by: PrincipalId,
+    /// Timestamp.
+    pub recorded_at: UtcTimestamp,
+}
+
+/// Cached reachability analysis result keyed by complete input digest (P1.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachabilityCacheRecord {
+    /// Complete canonical cache key digest.
+    pub cache_key_sha256: Digest32,
+    /// Verdict status (`reachable`, `not-reachable`, `undecided`).
+    pub status: ReachabilityVerdictStatus,
+    /// Optional undecided reason.
+    pub undecided_reason: Option<UndecidedReason>,
+    /// Canonical JSON explanation details.
+    pub detail_jcs: String,
+    /// Analyzer engine version string.
+    pub engine_version: String,
+    /// Computation timestamp.
+    pub computed_at: UtcTimestamp,
+}
+
+/// Bounded typed claim record (P1.7, INV-42..45).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimRecord {
+    /// Claim identifier (`clm-…`).
+    pub id: ClaimId,
+    /// Pinned engagement identifier.
+    pub engagement: EngagementId,
+    /// Closed claim kind name.
+    pub kind: String,
+    /// Claim confidence class (`standard`, `proof`, `deterministic-proof`).
+    pub claim_class: ClaimClass,
+    /// Canonical JSON payload (`ClaimPayload`).
+    pub payload_jcs: String,
+    /// Proposing principal.
+    pub proposer: PrincipalId,
+    /// Whether the proposer was a machine/AI actor.
+    pub proposer_is_machine: bool,
+    /// Lifecycle status (`proposed`, `verified`, `rejected`, `confirmed`).
+    pub status: ClaimStatus,
+    /// Creation timestamp.
+    pub created_at: UtcTimestamp,
+}
+
+/// Append-only claim verdict record stamping the applied threshold (INV-43..44).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimVerdictRecord {
+    /// Claim identifier.
+    pub claim: ClaimId,
+    /// 1-based sequence number per claim.
+    pub seq: u64,
+    /// Distinct verifier/confirmer principal.
+    pub verifier: PrincipalId,
+    /// Decision (`verified`, `rejected`, `confirmed`).
+    pub decision: ClaimStatus,
+    /// Confidence in basis points (`0..=10000`).
+    pub confidence_bps: u16,
+    /// Applied threshold bar at decision time (`0..=9900`, non-retroactive).
+    pub applied_threshold_bps: u16,
+    /// Verification rationale.
+    pub rationale: String,
+    /// Decision timestamp.
+    pub decided_at: UtcTimestamp,
+}
+
+/// Audited change to deployment confidence bars (INV-44).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfidenceBarAuditRecord {
+    /// 1-based sequence number per boundary.
+    pub seq: u64,
+    /// Standard bar (`7500..=9900`).
+    pub standard_bps: u16,
+    /// Proof bar (`9500..=9900`).
+    pub proof_bps: u16,
+    /// Deterministic proof bar (`9900`).
+    pub deterministic_bps: u16,
+    /// Administrator making the change.
+    pub changed_by: PrincipalId,
+    /// Reason for raising bars.
+    pub reason: String,
+    /// Timestamp.
+    pub changed_at: UtcTimestamp,
+}
+
+/// Deterministic anchored SLA state for a finding (P1.8, INV-61..63).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlaStateRecord {
+    /// Finding identifier.
+    pub finding: FindingId,
+    /// Bounded deterministic SLA score (`0..=100`).
+    pub score: u8,
+    /// Fixed tier mapped from score or escalated override.
+    pub tier: SlaTier,
+    /// Original detection timestamp anchor (never moves later).
+    pub anchor_detected_at: UtcTimestamp,
+    /// Effective deadline (escalation-only).
+    pub deadline_at: UtcTimestamp,
+    /// Principal who escalated the tier, if overridden.
+    pub overridden_by: Option<PrincipalId>,
+    /// Override reason, if overridden.
+    pub override_reason: Option<String>,
+    /// Last update timestamp.
+    pub updated_at: UtcTimestamp,
+}
+
+/// Governed self-expiring accepted risk record (P1.8, INV-64).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiskAcceptanceRecord {
+    /// Identifier (`rac-…`).
+    pub id: RiskAcceptanceId,
+    /// Finding identifier.
+    pub finding: FindingId,
+    /// Human owner principal accepting the risk.
+    pub owner: PrincipalId,
+    /// Justification.
+    pub reason: String,
+    /// Compensating control description.
+    pub compensating_control: String,
+    /// Acceptance timestamp.
+    pub accepted_at: UtcTimestamp,
+    /// Strictly future expiry timestamp.
+    pub expires_at: UtcTimestamp,
+    /// Set automatically once expired and reopened.
+    pub expired_at: Option<UtcTimestamp>,
+}
+
+/// Deterministic rendered report metadata record (P1.8, INV-53..54).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedReportRecord {
+    /// Identifier (`rpt-…`).
+    pub id: ReportId,
+    /// Source engagement.
+    pub engagement: EngagementId,
+    /// Format (`html`, `md`, `json`).
+    pub format: String,
+    /// Locale tag (e.g. `en-US`, `vi-VN`).
+    pub locale: String,
+    /// Fixed UTC offset (e.g. `+00:00`, `+07:00`).
+    pub tz_offset: String,
+    /// SHA-256 digest of rendered report bytes.
+    pub content_sha256: Digest32,
+    /// Publishable finding count included.
+    pub finding_count: u64,
+    /// Verified local-sealed exhibit count included.
+    pub exhibit_count: u64,
+    /// Principal rendering the report.
+    pub rendered_by: PrincipalId,
+    /// Render timestamp.
+    pub rendered_at: UtcTimestamp,
 }
 
 #[cfg(test)]
