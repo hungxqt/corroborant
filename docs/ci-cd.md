@@ -173,8 +173,20 @@ Recommended maintainer-only rollout sequence (zero protection gap):
 
 ## Release Pipeline & Packaging
 
-Tag pushes matching `v*` run `.github/workflows/release.yml` across all 5 targets without path
-filtering:
+`.github/workflows/release.yml` runs across all 5 targets without path filtering via either:
+
+- **Manual tag push (`v*`)**: validates and builds the pushed tag directly (`cosign` identity ends
+  with `@refs/tags/<tag>`).
+- **Automatic `workflow_run` on `main`**: after `ci` completes green on `main` (`push` or
+  `workflow_dispatch`), `resolve-release` (`scripts/ci/resolve_release.py`) reads
+  `workspace.package.version` from `Cargo.toml`. If `v<version>` does not yet exist on the remote
+  and exact-SHA Full CI passed, the workflow builds, verifies, attests, signs (`cosign` identity
+  ends with `@refs/heads/main`), creates the annotated tag with `GITHUB_TOKEN` (no recursive loop),
+  and publishes the GitHub Release (always as a full release via `--prerelease=false`, while
+  enforcing ADR 0009 signing policy per SemVer channel). Pushes that do not bump `Cargo.toml` or
+  run only selective CI exit cleanly with `should_release=false`.
+
+Targets:
 
 - `x86_64-unknown-linux-musl` (`ubuntu-24.04`, native + independent parallel rebuild)
 - `aarch64-unknown-linux-musl` (`ubuntu-24.04-arm`, native + independent parallel rebuild)

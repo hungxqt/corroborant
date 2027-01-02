@@ -35,6 +35,7 @@ import detect_changes as dc  # noqa: E402
 import evaluate_required as er  # noqa: E402
 import publish_release as pr  # noqa: E402
 import release_policy as rp  # noqa: E402
+import resolve_release as rr  # noqa: E402
 import verify_release_ci as vr  # noqa: E402
 
 
@@ -1245,6 +1246,135 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertNotIn("--generate-notes", create_call)
             self.assertIn("--notes-file", edit_call)
             self.assertIn(str(notes), edit_call)
+
+
+class ResolveReleaseTests(unittest.TestCase):
+    def _make_root(self, tmp: str, version: str) -> Path:
+        root = Path(tmp)
+        (root / "Cargo.toml").write_text(
+            f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8"
+        )
+        return root
+
+    def test_tag_push_resolves_without_creating_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sha = "a" * 40
+            out = rr.resolve_release(
+                event_name="push",
+                root=self._make_root(tmp, "0.1.0-alpha.4"),
+                repo="hungxqt/corroborant",
+                ref_name="v0.1.0-alpha.4",
+                sha=sha,
+            )
+            self.assertTrue(out["should_release"])
+            self.assertEqual(out["tag"], "v0.1.0-alpha.4")
+            self.assertFalse(out["create_tag"])
+            self.assertEqual(out["reason"], "tag-push")
+
+    def test_workflow_run_skips_existing_tag_and_selective_ci_and_triggers_on_full_ci(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_root(tmp, "0.1.0-alpha.4")
+            sha = "b" * 40
+
+            skip_existing = rr.resolve_release(
+                event_name="workflow_run",
+                root=root,
+                repo="hungxqt/corroborant",
+                ref_name="main",
+                sha=sha,
+                gh_api=lambda _: (200, "{}"),
+            )
+            self.assertFalse(skip_existing["should_release"])
+            self.assertEqual(skip_existing["reason"], "tag-already-exists")
+
+            def selective_ci(**_: object) -> dict:
+                raise ValueError("ci run 99 did not run full CI (missing/non-success: ['postgres'])")
+
+            skip_selective = rr.resolve_release(
+                event_name="workflow_run",
+                root=root,
+                repo="hungxqt/corroborant",
+                ref_name="main",
+                sha=sha,
+                gh_api=lambda _: (404, "not found"),
+                full_ci_checker=selective_ci,
+            )
+            self.assertFalse(skip_selective["should_release"])
+            self.assertEqual(skip_selective["reason"], "selective-ci-only")
+
+            trigger = rr.resolve_release(
+                event_name="workflow_run",
+                root=root,
+                repo="hungxqt/corroborant",
+                ref_name="main",
+                sha=sha,
+                gh_api=lambda _: (404, "not found"),
+                full_ci_checker=lambda **_: {"run_id": 123},
+            )
+            self.assertTrue(trigger["should_release"])
+            self.assertTrue(trigger["create_tag"])
+            self.assertEqual(trigger["tag"], "v0.1.0-alpha.4")
+            self.assertEqual(trigger["reason"], "untagged-version-after-full-ci")
+
+            with self.assertRaisesRegex(RuntimeError, "status=429"):
+                rr.resolve_release(
+                    event_name="workflow_run",
+                    root=root,
+                    repo="hungxqt/corroborant",
+                    ref_name="main",
+                    sha=sha,
+                    gh_api=lambda _: (429, "rate limited"),
+                )
+
+    def test_ensure_remote_tag_creates_annotated_verifies_existing_and_rejects_conflict(self) -> None:
+        sha = "c" * 40
+        tag_obj_sha = "d" * 40
+        calls: list[list[str]] = []
+
+        def create_runner(args: list[str]) -> pr.CmdResult:
+            calls.append(args)
+            if args[:2] == ["gh", "api"] and "git/ref/tags" in args[2]:
+                return pr.CmdResult(1, "", "HTTP 404: Not Found")
+            if args[:2] == ["gh", "api"] and args[2] == "--method" and args[4].endswith("/git/tags"):
+                return pr.CmdResult(0, json.dumps({"sha": tag_obj_sha}))
+            if args[:2] == ["gh", "api"] and args[2] == "--method" and args[4].endswith("/git/refs"):
+                return pr.CmdResult(0, "{}")
+            raise AssertionError(f"unexpected call: {args}")
+
+        created = rr.ensure_remote_tag(
+            repo="hungxqt/corroborant",
+            tag="v0.1.0-alpha.4",
+            expected_sha=sha,
+            runner=create_runner,
+        )
+        self.assertEqual(created["action"], "created-annotated-tag")
+        self.assertEqual(created["tag_object_sha"], tag_obj_sha)
+
+        def existing_runner(args: list[str]) -> pr.CmdResult:
+            if "git/ref/tags" in args[2]:
+                return pr.CmdResult(0, json.dumps({"object": {"type": "tag", "sha": tag_obj_sha}}))
+            if "git/tags/" in args[2]:
+                return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
+            raise AssertionError(f"unexpected call: {args}")
+
+        verified = rr.ensure_remote_tag(
+            repo="hungxqt/corroborant",
+            tag="v0.1.0-alpha.4",
+            expected_sha=sha,
+            runner=existing_runner,
+        )
+        self.assertEqual(verified["action"], "existing-tag-verified")
+
+        def conflict_runner(args: list[str]) -> pr.CmdResult:
+            return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": "e" * 40}}))
+
+        with self.assertRaisesRegex(ValueError, "already points to"):
+            rr.ensure_remote_tag(
+                repo="hungxqt/corroborant",
+                tag="v0.1.0-alpha.4",
+                expected_sha=sha,
+                runner=conflict_runner,
+            )
 
 
 class CheckDocsTests(unittest.TestCase):
