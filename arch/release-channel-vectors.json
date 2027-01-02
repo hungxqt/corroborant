@@ -1,0 +1,96 @@
+{
+  "schema": "corro.release-channel-vectors/v1",
+  "vectors": [
+    {
+      "tag": "v0.1.0-alpha.3",
+      "valid": true,
+      "version": "0.1.0-alpha.3",
+      "channel": "alpha",
+      "is_prerelease": true,
+      "allows_preview_signing": true,
+      "requires_production_signing": false
+    },
+    {
+      "tag": "v0.1.0-alpha.0",
+      "valid": true,
+      "version": "0.1.0-alpha.0",
+      "channel": "alpha",
+      "is_prerelease": true,
+      "allows_preview_signing": true,
+      "requires_production_signing": false
+    },
+    {
+      "tag": "v0.1.0-beta.1",
+      "valid": true,
+      "version": "0.1.0-beta.1",
+      "channel": "beta",
+      "is_prerelease": true,
+      "allows_preview_signing": true,
+      "requires_production_signing": false
+    },
+    {
+      "tag": "v0.1.0-rc.1",
+      "valid": true,
+      "version": "0.1.0-rc.1",
+      "channel": "rc",
+      "is_prerelease": true,
+      "allows_preview_signing": false,
+      "requires_production_signing": true
+    },
+    {
+      "tag": "v0.1.0-rc.1+meta-2",
+      "valid": true,
+      "version": "0.1.0-rc.1+meta-2",
+      "channel": "rc",
+      "is_prerelease": true,
+      "allows_preview_signing": false,
+      "requires_production_signing": true
+    },
+    {
+      "tag": "v0.1.0",
+      "valid": true,
+      "version": "0.1.0",
+      "channel": "stable",
+      "is_prerelease": false,
+      "allows_preview_signing": false,
+      "requires_production_signing": true
+    },
+    {
+      "tag": "v0.1.0+build-1",
+      "valid": true,
+      "version": "0.1.0+build-1",
+      "channel": "stable",
+      "is_prerelease": false,
+      "allows_preview_signing": false,
+      "requires_production_signing": true
+    },
+    {
+      "tag": "v1.2.3+exp.sha.5114f85",
+      "valid": true,
+      "version": "1.2.3+exp.sha.5114f85",
+      "channel": "stable",
+      "is_prerelease": false,
+      "allows_preview_signing": false,
+      "requires_production_signing": true
+    },
+    { "tag": "", "valid": false },
+    { "tag": "0.1.0", "valid": false },
+    { "tag": "v01.0.0", "valid": false },
+    { "tag": "v0.01.0", "valid": false },
+    { "tag": "v0.1.00", "valid": false },
+    { "tag": "v0.1", "valid": false },
+    { "tag": "v0.1.0-", "valid": false },
+    { "tag": "v0.1.0-alpha", "valid": false },
+    { "tag": "v0.1.0-alpha.", "valid": false },
+    { "tag": "v0.1.0-alpha.01", "valid": false },
+    { "tag": "v0.1.0-alpha..1", "valid": false },
+    { "tag": "v0.1.0-alpha.-1", "valid": false },
+    { "tag": "v0.1.0-alpha.1.2", "valid": false },
+    { "tag": "v0.1.0-rc", "valid": false },
+    { "tag": "v0.1.0-rc.01", "valid": false },
+    { "tag": "v0.1.0-foo.1", "valid": false },
+    { "tag": "v0.1.0+", "valid": false },
+    { "tag": "v0.1.0+bad..meta", "valid": false },
+    { "tag": "v0.1.0-alpha.1+bad_meta", "valid": false }
+  ]
+}

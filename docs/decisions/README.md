@@ -11,3 +11,4 @@ never rewritten; a later note supersedes an earlier one explicitly.
 - [0006 — Retain `ring` as the sole `rustls` crypto provider](0006-tls-provider-ring.md)
 - [0007 — Windows key-file DACL enforcement via `windows-acl`](0007-windows-key-file-dacl.md)
 - [0008 — Post-P2 self-hosted architecture evaluation](0008-post-p2-self-hosted-evaluation.md)
+- [0009 — Release channel classification and signing policy](0009-release-channel-and-signing-policy.md)

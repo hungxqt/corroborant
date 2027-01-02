@@ -105,6 +105,7 @@ jobs:
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
+          allows_preview="$(python3 scripts/ci/release_policy.py classify --tag "${TAG}" | jq -r '.allows_preview_signing')"
           lists_len="$(jq '.lists | length' release/trusted-keys.json)"
           mkdir -p plugin-bundle/plugins/corro-engine-sca plugin-bundle/plugins/corro-engine-static
           if [ "${lists_len}" -ge 1 ] \
@@ -126,9 +127,10 @@ jobs:
               fi
               extra+=(--retention-policy release/retention/default.policy --retention-sig release/retention/default.policy.sig)
             fi
-            cargo xtask trust-verify --trusted-keys plugin-bundle/trusted-keys.json --plugins-dir plugin-bundle/plugins "${extra[@]}"
-          elif [[ "${TAG}" == *-* ]]; then
-            echo "::warning::pre-release ${TAG}: release/trusted-keys.json has no enrolled maintainer key; building once with ephemeral preview key for evaluation only"
+            cargo xtask trust-verify --trusted-keys plugin-bundle/trusted-keys.json --plugins-dir plugin-bundle/plugins ${extra[@]+"${extra[@]}"}
+            cargo xtask release-check --tag "${TAG}" --plugins-dir plugin-bundle/plugins --verify-crypto ${extra[@]+"${extra[@]}"}
+          elif [ "${allows_preview}" = "true" ]; then
+            echo "::warning::preview release ${TAG}: release/trusted-keys.json has no enrolled maintainer key; building once with ephemeral preview key for evaluation only (not RC or production ready)"
             cargo xtask build-plugins --dev-key
             for plug in corro-engine-sca corro-engine-static; do
               cp "target/plugins/${plug}/component.wasm" \
@@ -139,7 +141,7 @@ jobs:
             cp target/dev-keys/trusted-keys.json plugin-bundle/trusted-keys.json
             cargo xtask trust-verify --trusted-keys plugin-bundle/trusted-keys.json --plugins-dir plugin-bundle/plugins
           else
-            echo "::error::stable release requires enrolled release/trusted-keys.json and offline manifest.sig for both plugins"
+            echo "::error::${TAG} requires enrolled release/trusted-keys.json and offline manifest.sig for both plugins (no dev-key fallback for rc or stable)"
             exit 1
           fi
       - name: Remove dev signing keys before cache post-save
@@ -331,10 +333,11 @@ jobs:
         with:
           name: verified-plugin-bundle-${{ github.run_id }}
           path: plugin-bundle
-      - name: Generate CycloneDX and SPDX SBOMs
+      - name: Generate CycloneDX and SPDX SBOMs (workspace + plugins + web + CLI scan)
         run: |
           set -euo pipefail
           mkdir -p sbom
+          cargo xtask sbom-bundle --out sbom
           cargo cyclonedx --manifest-path crates/corro/Cargo.toml --format json --override-filename corroborant-cargo
           mv crates/corro/corroborant-cargo*.json sbom/corroborant-cargo.cdx.json
           chmod +x corro-bin/bin/corro
@@ -428,15 +431,23 @@ jobs:
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
             ext: tar.gz
+            mode: full
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
             ext: tar.gz
+            mode: full
           - target: aarch64-apple-darwin
             runner: macos-15
             ext: tar.gz
+            mode: full
+          - target: x86_64-apple-darwin
+            runner: macos-15
+            ext: tar.gz
+            mode: static-only
           - target: x86_64-pc-windows-msvc
             runner: windows-2025
             ext: zip
+            mode: full
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -451,21 +462,30 @@ jobs:
         with:
           name: release-dist-${{ github.run_id }}
           path: release-dist
-      - name: Extract and smoke-test packaged binary out-of-workspace
+      - name: Extract and verify packaged archive out-of-workspace
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
           TARGET: ${{ matrix.target }}
           EXT: ${{ matrix.ext }}
+          MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
           ver="${TAG#v}"
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          cargo xtask verify-package \
-            --dist-dir release-dist \
-            --archive "corroborant-${ver}-${TARGET}.${EXT}" \
-            --work-dir "${tmp}/corro verify"
+          if [ "${MODE}" = "static-only" ]; then
+            cargo xtask verify-package \
+              --dist-dir release-dist \
+              --archive "corroborant-${ver}-${TARGET}.${EXT}" \
+              --work-dir "${tmp}/corro verify" \
+              --static-only
+          else
+            cargo xtask verify-package \
+              --dist-dir release-dist \
+              --archive "corroborant-${ver}-${TARGET}.${EXT}" \
+              --work-dir "${tmp}/corro verify"
+          fi
 
   provenance:
     name: provenance
@@ -530,6 +550,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
+          COSIGN_CERT_IDENTITY: "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}"
+          COSIGN_CERT_ISSUER: "https://token.actions.githubusercontent.com"
         run: |
           set -euo pipefail
           python3 scripts/ci/publish_release.py \

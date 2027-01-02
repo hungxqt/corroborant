@@ -8,6 +8,7 @@ pub mod migrations;
 pub mod package;
 pub mod plugins;
 pub mod release_check;
+pub mod sbom;
 pub mod schemas;
 pub mod sources;
 pub mod traceability;

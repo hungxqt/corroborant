@@ -30,6 +30,8 @@ fn main() -> ExitCode {
         ["release-manifest", flags @ ..] => release_manifest(flags),
         ["verify-package", flags @ ..] => verify_package(flags),
         ["release-check", flags @ ..] => release_check(flags),
+        ["release-classify", flags @ ..] => release_classify(flags),
+        ["sbom-bundle", flags @ ..] => sbom_bundle(flags),
         _ => {
             eprintln!(
                 "usage: cargo xtask <layering|migrations-frozen|lint-sources|schemas|traceability>"
@@ -53,7 +55,11 @@ fn main() -> ExitCode {
             eprintln!(
                 "       cargo xtask verify-package --dist-dir <dir> --archive <name> [--work-dir <path>]"
             );
-            eprintln!("       cargo xtask release-check --tag <vX.Y.Z[-pre]>");
+            eprintln!(
+                "       cargo xtask release-check --tag <vX.Y.Z[-(alpha|beta|rc).N]> [--dev-key] [--verify-crypto] [--require-retention] [--plugins-dir <dir>] [--retention-policy <path> --retention-sig <path>]"
+            );
+            eprintln!("       cargo xtask release-classify --tag <vX.Y.Z[-(alpha|beta|rc).N]>");
+            eprintln!("       cargo xtask sbom-bundle --out <dir>");
             ExitCode::from(2)
         }
     }
@@ -338,6 +344,32 @@ fn release_check(flags: &[&str]) -> ExitCode {
             for problem in &problems {
                 eprintln!("error: {problem}");
             }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn release_classify(flags: &[&str]) -> ExitCode {
+    match xtask::release_check::run_classify_cli(flags) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn sbom_bundle(flags: &[&str]) -> ExitCode {
+    match xtask::sbom::run_cli(&root(), flags) {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
             ExitCode::from(1)
         }
     }

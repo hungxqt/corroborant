@@ -1,20 +1,29 @@
 //! `cargo xtask verify-package`: verifies `SHA256SUMS`, safely extracts a
-//! release archive (rejecting path traversal), verifies `trusted-keys.json` +
-//! BOTH plugin signatures, executes `--version` on all 3 product binaries, and
-//! runs an offline `corro init` + `config check` smoke check (`M8`).
+//! release archive (rejecting path traversal and disallowed files), validates
+//! ELF/Mach-O/PE architecture headers on all 3 product binaries, verifies
+//! `trusted-keys.json` + BOTH plugin signatures, validates bundled SBOMs and
+//! `web/index.html`, and (unless `--static-only`) executes out-of-workspace
+//! read-only smoke tests under a Unicode + space directory covering:
+//! - `corro` (`--version`, `--help`, `exit-codes`, `init`, `aup show`, `config check`,
+//!   `engagement new/activate/use`, `scan` exercising BOTH `sca` and `static` plugins)
+//! - `corro-server` (`--version`, `--help`, invalid-config exit code 2)
+//! - `corro-agent` (`--version`, `--help`, missing-state exit code 2, `verify-update`
+//!   valid upgrade / downgrade refusal / tampered-signature refusal)
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use ed25519_dalek::{Signer, SigningKey};
 use flate2::read::GzDecoder;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use crate::dist::PRODUCTS;
-use crate::plugins::hex;
-use crate::trust_verify::verify_all;
+use crate::plugins::{framed_sha256, hex};
+use crate::trust_verify::{canonical_json, verify_all};
 
 fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
@@ -27,6 +36,96 @@ fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(out)
+}
+
+/// Validates binary executable magic and CPU architecture against the release target triple.
+pub fn check_binary_arch(bytes: &[u8], target: &str) -> Result<(), String> {
+    if target.starts_with("x86_64-unknown-linux-") {
+        if bytes.len() < 20 || &bytes[0..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
+            return Err(format!(
+                "{target}: expected 64-bit little-endian ELF binary"
+            ));
+        }
+        let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+        if machine != 0x003e {
+            return Err(format!(
+                "{target}: expected ELF EM_X86_64 (0x003e), got 0x{machine:04x}"
+            ));
+        }
+        return Ok(());
+    }
+    if target.starts_with("aarch64-unknown-linux-") {
+        if bytes.len() < 20 || &bytes[0..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
+            return Err(format!(
+                "{target}: expected 64-bit little-endian ELF binary"
+            ));
+        }
+        let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+        if machine != 0x00b7 {
+            return Err(format!(
+                "{target}: expected ELF EM_AARCH64 (0x00b7), got 0x{machine:04x}"
+            ));
+        }
+        return Ok(());
+    }
+    if target == "x86_64-apple-darwin" || target == "aarch64-apple-darwin" {
+        if bytes.len() < 8 || bytes[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+            return Err(format!(
+                "{target}: expected 64-bit little-endian Mach-O binary"
+            ));
+        }
+        let cputype = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let expected = if target == "x86_64-apple-darwin" {
+            0x0100_0007
+        } else {
+            0x0100_000c
+        };
+        if cputype != expected {
+            return Err(format!(
+                "{target}: expected Mach-O cputype 0x{expected:08x}, got 0x{cputype:08x}"
+            ));
+        }
+        return Ok(());
+    }
+    if target == "x86_64-pc-windows-msvc" {
+        if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+            return Err(format!("{target}: expected PE/MZ executable"));
+        }
+        let pe_off =
+            u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+        if bytes.len() < pe_off + 6 || &bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+            return Err(format!("{target}: missing PE signature"));
+        }
+        let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
+        if machine != 0x8664 {
+            return Err(format!(
+                "{target}: expected PE AMD64 (0x8664), got 0x{machine:04x}"
+            ));
+        }
+        return Ok(());
+    }
+    Err(format!(
+        "unsupported release target triple for binary header check: {target}"
+    ))
+}
+
+fn target_from_archive_root(archive_root: &str) -> Result<String, String> {
+    for suffix in [
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        if archive_root.ends_with(&format!("-{suffix}")) {
+            return Ok(suffix.to_owned());
+        }
+    }
+    Err(format!(
+        "cannot determine target triple from archive root {archive_root:?}"
+    ))
 }
 
 fn verify_sha256sums(dist_dir: &Path, required_archive: &str) -> Result<(), String> {
@@ -271,17 +370,169 @@ fn extract_tar_gz(
     Ok(())
 }
 
+fn write_signed_update_manifest(
+    path: &Path,
+    key: &SigningKey,
+    key_id: &str,
+    version: &str,
+    artifact_sha256: &str,
+    tamper_sig: bool,
+) -> Result<(), String> {
+    let body = json!({
+        "artifact_sha256": artifact_sha256,
+        "key_id": key_id,
+        "previous_key_id": Value::Null,
+        "version": version,
+    });
+    let canon = canonical_json(&body)?;
+    let digest = framed_sha256("corro.agent.update.v1", &canon);
+    let mut sig_bytes = key.sign(&digest).to_bytes();
+    if tamper_sig {
+        sig_bytes[0] ^= 0xff;
+    }
+    let manifest = json!({
+        "version": version,
+        "key_id": key_id,
+        "artifact_sha256": artifact_sha256,
+        "signer_pubkey_hex": hex(&key.verifying_key().to_bytes()),
+        "signature_hex": hex(&sig_bytes),
+    });
+    fs::write(
+        path,
+        serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn smoke_test_agent(agent: &Path, smoke_dir: &Path) -> Result<(), String> {
+    for args in [vec!["--version"], vec!["--help"]] {
+        let out = Command::new(agent)
+            .current_dir(smoke_dir)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("cannot run corro-agent {args:?}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("corro-agent {args:?} failed"));
+        }
+    }
+    let missing_state = smoke_dir.join("absent-state.json");
+    let st = Command::new(agent)
+        .current_dir(smoke_dir)
+        .args([
+            "--state",
+            missing_state.to_str().ok_or("non-utf8 path")?,
+            "status",
+        ])
+        .output()
+        .map_err(|e| format!("cannot run corro-agent status: {e}"))?;
+    if st.status.code() != Some(2) {
+        return Err(format!(
+            "corro-agent status with missing state expected exit 2, got {:?}",
+            st.status.code()
+        ));
+    }
+
+    let mut seed = [0u8; 32];
+    seed[0] = 42;
+    let key = SigningKey::from_bytes(&seed);
+    let key_id = "smoke-key-1";
+    let tk_path = smoke_dir.join("agent-trusted-keys.json");
+    fs::write(
+        &tk_path,
+        serde_json::to_vec(&json!({ key_id: hex(&key.verifying_key().to_bytes()) }))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let artifact_path = smoke_dir.join("dummy-agent.bin");
+    let artifact_bytes = b"synthetic-agent-payload";
+    fs::write(&artifact_path, artifact_bytes).map_err(|e| e.to_string())?;
+    let art_sha = format!("sha256:{}", hex(&Sha256::digest(artifact_bytes)));
+
+    let valid_m = smoke_dir.join("update-valid.json");
+    let down_m = smoke_dir.join("update-downgrade.json");
+    let bad_m = smoke_dir.join("update-tampered.json");
+    write_signed_update_manifest(&valid_m, &key, key_id, "0.2.0", &art_sha, false)?;
+    write_signed_update_manifest(&down_m, &key, key_id, "0.0.9", &art_sha, false)?;
+    write_signed_update_manifest(&bad_m, &key, key_id, "0.2.0", &art_sha, true)?;
+
+    let tk_str = tk_path.to_str().ok_or("non-utf8 path")?;
+    let art_str = artifact_path.to_str().ok_or("non-utf8 path")?;
+    for (label, m_path, expected_code) in [
+        ("valid upgrade", &valid_m, 0),
+        ("downgrade", &down_m, 5),
+        ("tampered sig", &bad_m, 5),
+    ] {
+        let out = Command::new(agent)
+            .current_dir(smoke_dir)
+            .args([
+                "verify-update",
+                "--manifest",
+                m_path.to_str().ok_or("non-utf8 path")?,
+                "--trusted-keys",
+                tk_str,
+                "--artifact",
+                art_str,
+                "--current-version",
+                "0.1.0",
+            ])
+            .output()
+            .map_err(|e| format!("cannot run corro-agent verify-update ({label}): {e}"))?;
+        if out.status.code() != Some(expected_code) {
+            return Err(format!(
+                "corro-agent verify-update ({label}) expected exit {expected_code}, got {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn smoke_test_server(server: &Path, smoke_dir: &Path) -> Result<(), String> {
+    for args in [vec!["--version"], vec!["--help"]] {
+        let out = Command::new(server)
+            .current_dir(smoke_dir)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("cannot run corro-server {args:?}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("corro-server {args:?} failed"));
+        }
+    }
+    let bad_cfg = smoke_dir.join("invalid-server.toml");
+    fs::write(&bad_cfg, "unknown_key_must_fail = true\n").map_err(|e| e.to_string())?;
+    let out = Command::new(server)
+        .current_dir(smoke_dir)
+        .args([
+            "--config",
+            bad_cfg.to_str().ok_or("non-utf8 path")?,
+            "serve",
+        ])
+        .output()
+        .map_err(|e| format!("cannot run corro-server invalid-config check: {e}"))?;
+    if out.status.code() != Some(2) {
+        return Err(format!(
+            "corro-server invalid config expected exit 2, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
 /// CLI entrypoint for `cargo xtask verify-package`.
 pub fn run_cli(args: &[&str]) -> Result<(), String> {
     let mut dist_dir: Option<&str> = None;
     let mut archive: Option<&str> = None;
     let mut work_dir: Option<&str> = None;
+    let mut static_only = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match *arg {
             "--dist-dir" => dist_dir = Some(iter.next().ok_or("--dist-dir needs path")?),
             "--archive" => archive = Some(iter.next().ok_or("--archive needs filename")?),
             "--work-dir" => work_dir = Some(iter.next().ok_or("--work-dir needs path")?),
+            "--static-only" => static_only = true,
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -304,7 +555,8 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
         .or_else(|| arch_name.strip_suffix(".tar.gz"))
         .ok_or_else(|| format!("unsupported archive format: {arch_name}"))?
         .to_owned();
-    let is_windows = arch_name.contains("-windows-");
+    let target = target_from_archive_root(&expected_root)?;
+    let is_windows = target.contains("-windows-");
     if arch_name.ends_with(".zip") {
         extract_zip(&arch_path, &work, &expected_root, is_windows)?;
     } else if arch_name.ends_with(".tar.gz") {
@@ -329,12 +581,13 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
 
     // Validate bundled SBOM JSON files when present.
     let sbom_dir = root_dir.join("sbom");
+    let mut sbom_count = 0usize;
     if sbom_dir.is_dir() {
         for entry in fs::read_dir(&sbom_dir).map_err(|e| e.to_string())? {
             let p = entry.map_err(|e| e.to_string())?.path();
             if p.is_file() {
                 let bytes = fs::read(&p).map_err(|e| e.to_string())?;
-                let val: serde_json::Value = serde_json::from_slice(&bytes)
+                let val: Value = serde_json::from_slice(&bytes)
                     .map_err(|e| format!("invalid SBOM JSON {}: {e}", p.display()))?;
                 if val.get("bomFormat").is_none() && val.get("spdxVersion").is_none() {
                     return Err(format!(
@@ -342,11 +595,18 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
                         p.display()
                     ));
                 }
+                sbom_count += 1;
             }
         }
     }
 
-    // Check executable permissions on Unix and `--version` on all 3 product binaries.
+    // Check web asset index when web bundle is included.
+    let web_dir = root_dir.join("share/corroborant/web");
+    if web_dir.is_dir() && !web_dir.join("index.html").is_file() {
+        return Err("bundled web directory is missing index.html".to_owned());
+    }
+
+    // Check executable permissions (Unix) and binary architecture headers for ALL 3 binaries.
     let ext = if is_windows { ".exe" } else { "" };
     for pkg in PRODUCTS {
         let bin = root_dir.join("bin").join(format!("{pkg}{ext}"));
@@ -364,19 +624,20 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
                 ));
             }
         }
-        let out = Command::new(&bin)
-            .arg("--version")
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
-        if !out.status.success() {
-            return Err(format!("{} --version failed", bin.display()));
-        }
+        let bin_bytes =
+            fs::read(&bin).map_err(|e| format!("cannot read {}: {e}", bin.display()))?;
+        check_binary_arch(&bin_bytes, &target)?;
     }
 
-    // Out-of-workspace smoke test with READ-ONLY install dir, neutral CWD, and separate
-    // writable data_dir WITHOUT `[plugins]` in corro.toml (proves relative discovery AND
-    // live Wasmtime SCA execution from the packaged install tree!).
-    let smoke_dir = work.join("smoke data");
+    if static_only {
+        println!(
+            "verify-package: PASS_STATIC ({arch_name}, target={target}, keys={key_count}, binaries=3, plugins=2, sboms={sbom_count}, runtime-smoke=NOT_RUN)"
+        );
+        return Ok(());
+    }
+
+    // Out-of-workspace smoke test under Unicode + space path with READ-ONLY install dir.
+    let smoke_dir = work.join("smoke kiểm thử");
     let data_dir = smoke_dir.join("store");
     let fixture_dir = smoke_dir.join("fixture");
     fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
@@ -396,22 +657,34 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
         "version = 4\n\n[[package]]\nname = \"smoke-sample\"\nversion = \"0.1.0\"\n",
     )
     .map_err(|e| e.to_string())?;
+    fs::create_dir_all(fixture_dir.join("src")).map_err(|e| e.to_string())?;
+    fs::write(
+        fixture_dir.join("src/lib.rs"),
+        "pub fn sample() -> u32 { 42 }\n",
+    )
+    .map_err(|e| e.to_string())?;
     let fixture_esc = fixture_dir.to_string_lossy().replace('\\', "/");
     let policy_path = smoke_dir.join("policy.toml");
     fs::write(
         &policy_path,
         format!(
-            "schema = \"corro.engagement/v1\"\nslug = \"verify-package-smoke\"\n\n[window]\nstart = \"2020-01-01T00:00:00Z\"\nend = \"open\"\n\n[scope]\nallow = [{{ repository = \"{fixture_esc}\" }}]\ndeny = []\n\n[roe]\ntool_families = [\"sca\"]\nblackouts = []\n"
+            "schema = \"corro.engagement/v1\"\nslug = \"verify-package-smoke\"\n\n[window]\nstart = \"2020-01-01T00:00:00Z\"\nend = \"open\"\n\n[scope]\nallow = [{{ repository = \"{fixture_esc}\" }}]\ndeny = []\n\n[roe]\ntool_families = [\"sca\", \"static\"]\nblackouts = []\n"
         ),
     )
     .map_err(|e| e.to_string())?;
 
     set_tree_readonly(&root_dir, true);
     let corro = root_dir.join("bin").join(format!("corro{ext}"));
+    let server = root_dir.join("bin").join(format!("corro-server{ext}"));
+    let agent = root_dir.join("bin").join(format!("corro-agent{ext}"));
     let cfg_str = cfg.to_str().ok_or("non-utf8 cfg")?;
     let policy_str = policy_path.to_str().ok_or("non-utf8 policy")?;
     let fixture_str = fixture_dir.to_str().ok_or("non-utf8 fixture")?;
+
     let smoke_res = (|| -> Result<(), String> {
+        smoke_test_server(&server, &smoke_dir)?;
+        smoke_test_agent(&agent, &smoke_dir)?;
+
         for cmd_args in [
             vec!["--version"],
             vec!["--help"],
@@ -464,13 +737,12 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
         for cmd_args in [
             vec!["--config", cfg_str, "engagement", "activate", &eng_id],
             vec!["--config", cfg_str, "engagement", "use", &eng_id],
-            vec!["--config", cfg_str, "scan", fixture_str],
         ] {
             let out = Command::new(&corro)
                 .current_dir(&smoke_dir)
                 .args(&cmd_args)
                 .output()
-                .map_err(|e| format!("cannot execute corro smoke scan step: {e}"))?;
+                .map_err(|e| format!("cannot execute corro smoke step: {e}"))?;
             if !out.status.success() {
                 return Err(format!(
                     "corro smoke step {cmd_args:?} failed (exit {:?}): {}",
@@ -479,12 +751,24 @@ pub fn run_cli(args: &[&str]) -> Result<(), String> {
                 ));
             }
         }
+        let scan_out = Command::new(&corro)
+            .current_dir(&smoke_dir)
+            .args(["--config", cfg_str, "scan", fixture_str])
+            .output()
+            .map_err(|e| format!("cannot execute corro smoke scan: {e}"))?;
+        if !matches!(scan_out.status.code(), Some(0) | Some(3)) {
+            return Err(format!(
+                "corro smoke scan failed (exit {:?}): {}",
+                scan_out.status.code(),
+                String::from_utf8_lossy(&scan_out.stderr)
+            ));
+        }
         Ok(())
     })();
     set_tree_readonly(&root_dir, false);
     smoke_res?;
     println!(
-        "verify-package: PASS ({arch_name}, keys={key_count}, binaries=3, plugins=2, work={})",
+        "verify-package: PASS ({arch_name}, target={target}, keys={key_count}, binaries=3, plugins=2, sboms={sbom_count}, work={})",
         work.display()
     );
     Ok(())
@@ -526,5 +810,36 @@ mod tests {
             check_archive_allowlist(&format!("{r}/share/corroborant/web/secret.key"), r, false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn binary_arch_headers_accept_matching_and_reject_mismatched() {
+        let mut elf_x64 = vec![0u8; 64];
+        elf_x64[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf_x64[18..20].copy_from_slice(&0x003eu16.to_le_bytes());
+        assert!(check_binary_arch(&elf_x64, "x86_64-unknown-linux-musl").is_ok());
+        assert!(check_binary_arch(&elf_x64, "aarch64-unknown-linux-musl").is_err());
+
+        let mut elf_arm = elf_x64.clone();
+        elf_arm[18..20].copy_from_slice(&0x00b7u16.to_le_bytes());
+        assert!(check_binary_arch(&elf_arm, "aarch64-unknown-linux-musl").is_ok());
+
+        let mut macho_x64 = vec![0u8; 16];
+        macho_x64[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        macho_x64[4..8].copy_from_slice(&0x0100_0007u32.to_le_bytes());
+        assert!(check_binary_arch(&macho_x64, "x86_64-apple-darwin").is_ok());
+        assert!(check_binary_arch(&macho_x64, "aarch64-apple-darwin").is_err());
+
+        let mut macho_arm = macho_x64.clone();
+        macho_arm[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes());
+        assert!(check_binary_arch(&macho_arm, "aarch64-apple-darwin").is_ok());
+
+        let mut pe_x64 = vec![0u8; 0x80];
+        pe_x64[0..2].copy_from_slice(b"MZ");
+        pe_x64[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe_x64[0x40..0x44].copy_from_slice(b"PE\0\0");
+        pe_x64[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert!(check_binary_arch(&pe_x64, "x86_64-pc-windows-msvc").is_ok());
+        assert!(check_binary_arch(&pe_x64, "x86_64-unknown-linux-musl").is_err());
     }
 }
