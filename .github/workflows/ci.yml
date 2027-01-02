@@ -132,12 +132,12 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          for sha in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+          while IFS= read -r sha; do
             if ! git show -s --format=%B "$sha" | grep -Eq '^Signed-off-by: .+ <.+>$'; then
               echo "::error::commit $sha has no 'Signed-off-by:' trailer (see CONTRIBUTING.md)"
               status=1
             fi
-          done
+          done < <(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA")
           exit "$status"
 
   docs-checks:
@@ -159,9 +159,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
-        with:
-          tool: actionlint@1.7.7
+      - name: Install SHA-256-verified actionlint v1.7.12
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$tmp/actionlint.tar.gz"
+          printf '%s  %s\n' "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8" "$tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$tmp/actionlint" "$HOME/.local/bin/actionlint"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Lint workflows, shell scripts, YAML syntax, and run CI script tests
         run: |
           set -euo pipefail

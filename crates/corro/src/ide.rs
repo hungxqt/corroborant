@@ -293,10 +293,10 @@ pub async fn serve_unix_socket(
             }
             let resp =
                 handle_ide_request(config, store, data_dir, identity, engagement, &line).await;
-            if let Ok(encoded) = serde_json::to_string(&resp) {
-                if writeln!(stream, "{encoded}").is_err() || stream.flush().is_err() {
-                    break;
-                }
+            if let Ok(encoded) = serde_json::to_string(&resp)
+                && (writeln!(stream, "{encoded}").is_err() || stream.flush().is_err())
+            {
+                break;
             }
         }
     }

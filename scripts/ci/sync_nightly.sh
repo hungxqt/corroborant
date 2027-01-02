@@ -4,6 +4,7 @@ set -euo pipefail
 
 MAX_ATTEMPTS=3
 attempt=1
+kind="unknown"
 log_file="$(mktemp)"
 trap 'rm -f "$log_file"' EXIT
 
