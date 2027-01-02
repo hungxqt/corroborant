@@ -61,7 +61,7 @@ def publish_release(
     dry_run: bool = False,
     runner: Callable[[list[str]], CmdResult] = default_runner,
 ) -> dict[str, Any]:
-    assets = sorted(p for p in dist_dir.iterdir() if p.is_file())
+    assets = sorted((p for p in dist_dir.iterdir() if p.is_file()), key=lambda p: p.name)
     if not assets:
         raise ValueError(f"dist directory {dist_dir} has no assets")
     local_digests = {p.name: sha256_file(p) for p in assets}

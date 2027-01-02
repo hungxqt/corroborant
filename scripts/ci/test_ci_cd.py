@@ -807,11 +807,21 @@ class PublishReleaseTests(unittest.TestCase):
                     return pr.CmdResult(0, json.dumps({"object": {"type": "commit", "sha": sha}}))
                 if args[:2] == ["gh", "api"] and "releases/tags" in args[2]:
                     return pr.CmdResult(
-                        0, json.dumps({"draft": False, "assets": [{"name": "pkg.tar.gz"}]})
+                        0,
+                        json.dumps(
+                            {
+                                "draft": False,
+                                "assets": [{"name": "SHA256SUMS"}, {"name": "pkg.tar.gz"}],
+                            }
+                        ),
                     )
                 if args[:3] == ["gh", "release", "download"]:
+                    name = args[args.index("--pattern") + 1]
                     out_dir = Path(args[args.index("--dir") + 1])
-                    (out_dir / "pkg.tar.gz").write_bytes(b"TAMPERED")
+                    if name == "pkg.tar.gz":
+                        (out_dir / name).write_bytes(b"TAMPERED")
+                    else:
+                        (out_dir / name).write_bytes((dist / name).read_bytes())
                     return pr.CmdResult(0, "")
                 return pr.CmdResult(0, "")
 
