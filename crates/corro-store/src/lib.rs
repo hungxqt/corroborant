@@ -695,6 +695,67 @@ pub struct CommitReceipt {
 /// Result of a store operation.
 pub type StoreResult<T> = Result<T, StoreError>;
 
+/// Sort order for [`Store::list_findings_page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FindingsSort {
+    /// Ascending by `id`.
+    #[default]
+    Id,
+    /// Descending by `priority_score`, tie-broken ascending by `id`.
+    Priority,
+    /// Ascending by `status`, tie-broken ascending by `id`.
+    Status,
+}
+
+/// Keyset cursor for [`Store::list_findings_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FindingsCursor {
+    /// Resume strictly after finding `id`.
+    Id(String),
+    /// Resume strictly after `(priority_score DESC, id ASC)`.
+    Priority {
+        /// Last seen priority score (`1..=100`).
+        priority_score: u8,
+        /// Last seen finding ID.
+        id: String,
+    },
+    /// Resume strictly after `(status ASC, id ASC)`.
+    Status {
+        /// Last seen triage status.
+        status: String,
+        /// Last seen finding ID.
+        id: String,
+    },
+}
+
+/// Parameterized query for [`Store::list_findings_page`].
+#[derive(Debug, Clone, Default)]
+pub struct FindingsPageQuery {
+    /// Optional engagement filter (cross-engagement boundary query when `None`).
+    pub engagement: Option<EngagementId>,
+    /// Optional exact triage status filter.
+    pub status: Option<String>,
+    /// Optional exact remediation status filter.
+    pub remediation_status: Option<String>,
+    /// Optional exact assignee principal ID filter.
+    pub assignee: Option<String>,
+    /// Sort order matching keyset pagination tie-breakers.
+    pub sort: FindingsSort,
+    /// Optional keyset cursor from the preceding page.
+    pub cursor: Option<FindingsCursor>,
+    /// Maximum items returned (clamped to `1..=200`).
+    pub limit: usize,
+}
+
+/// Keyset-paginated findings result.
+#[derive(Debug, Clone)]
+pub struct FindingsPage {
+    /// Page rows in deterministic sort order.
+    pub items: Vec<FindingRecord>,
+    /// True when at least one row follows this page.
+    pub has_more: bool,
+}
+
 /// The storage contract shared by every backend. Reads return rows in a
 /// documented, deterministic order.
 pub trait Store: Send + Sync {
@@ -929,6 +990,69 @@ pub trait Store: Send + Sync {
         boundary: &BoundaryId,
         engagement: &EngagementId,
     ) -> impl Future<Output = StoreResult<Vec<FindingRecord>>> + Send;
+
+    /// Filtered, sorted, keyset-paginated findings for a boundary (single SQL query in
+    /// SQLite/PostgreSQL backends; default fallback preserves compatibility for test doubles).
+    fn list_findings_page(
+        &self,
+        boundary: &BoundaryId,
+        query: &FindingsPageQuery,
+    ) -> impl Future<Output = StoreResult<FindingsPage>> + Send {
+        let boundary = boundary.clone();
+        let query = query.clone();
+        async move {
+            let mut rows = if let Some(eng) = &query.engagement {
+                self.findings(&boundary, eng).await?
+            } else {
+                let mut all = Vec::new();
+                for eng in self.list_engagements(&boundary).await? {
+                    all.extend(self.findings(&boundary, &eng.id).await?);
+                }
+                all
+            };
+            if let Some(st) = &query.status {
+                rows.retain(|f| &f.status == st);
+            }
+            if let Some(rem) = &query.remediation_status {
+                rows.retain(|f| f.remediation_status.as_str() == rem);
+            }
+            if let Some(assignee) = &query.assignee {
+                rows.retain(|f| {
+                    f.assignee.as_ref().map(PrincipalId::as_str) == Some(assignee.as_str())
+                });
+            }
+            match query.sort {
+                FindingsSort::Priority => rows.sort_by(|a, b| {
+                    b.priority_score
+                        .cmp(&a.priority_score)
+                        .then(a.id.cmp(&b.id))
+                }),
+                FindingsSort::Status => {
+                    rows.sort_by(|a, b| a.status.cmp(&b.status).then(a.id.cmp(&b.id)))
+                }
+                FindingsSort::Id => rows.sort_by(|a, b| a.id.cmp(&b.id)),
+            }
+            if let Some(cursor) = &query.cursor {
+                match cursor {
+                    FindingsCursor::Priority { priority_score, id } => rows.retain(|f| {
+                        f.priority_score < *priority_score
+                            || (f.priority_score == *priority_score && f.id.as_str() > id.as_str())
+                    }),
+                    FindingsCursor::Status { status, id } => rows.retain(|f| {
+                        (f.status.as_str(), f.id.as_str()) > (status.as_str(), id.as_str())
+                    }),
+                    FindingsCursor::Id(id) => rows.retain(|f| f.id.as_str() > id.as_str()),
+                }
+            }
+            let limit = query.limit.clamp(1, 200);
+            let has_more = rows.len() > limit;
+            rows.truncate(limit);
+            Ok(FindingsPage {
+                items: rows,
+                has_more,
+            })
+        }
+    }
 
     /// A finding by id.
     fn finding(

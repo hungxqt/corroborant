@@ -13,11 +13,12 @@ use corro_store::{
     CatalogueVersions, ComponentEdge, ComponentRecord, CoverageEntry, CoverageStatus,
     CredentialKind, CredentialRecord, EngagementRecord, EpssRecord, EvidenceCheckpoint,
     FindingAssignmentRecord, FindingCommentRecord, FindingHistoryRecord, FindingRecord,
-    FindingRetestRecord, JobKind, JobRecord, JobState, KevEntry, KevRecord, LegalHoldRecord,
-    MatchStatus, MembershipStatus, OidcLinkRecord, PrincipalKind, PrincipalRecord,
-    ProducerManifestRecord, RankingItem, RankingRecord, RetentionPolicyRecord, RevisionHead, Role,
-    ScanRunRecord, ScanStatus, SourceState, SourceStatus, StoreError, StoreResult,
-    SyncCursorRecord, SyncEventRecord, SyncRunRecord, SyncStatus, VulnMatch,
+    FindingRetestRecord, FindingsCursor, FindingsPage, FindingsPageQuery, FindingsSort, JobKind,
+    JobRecord, JobState, KevEntry, KevRecord, LegalHoldRecord, MatchStatus, MembershipStatus,
+    OidcLinkRecord, PrincipalKind, PrincipalRecord, ProducerManifestRecord, RankingItem,
+    RankingRecord, RetentionPolicyRecord, RevisionHead, Role, ScanRunRecord, ScanStatus,
+    SourceState, SourceStatus, StoreError, StoreResult, SyncCursorRecord, SyncEventRecord,
+    SyncRunRecord, SyncStatus, VulnMatch,
 };
 use sqlx::postgres::{PgConnection, PgRow};
 
@@ -768,6 +769,71 @@ pub(crate) async fn findings(
     .await
     .map_err(db_error)?;
     rows.iter().map(finding_row).collect()
+}
+
+pub(crate) async fn list_findings_page(
+    conn: &mut PgConnection,
+    boundary: &BoundaryId,
+    query: &FindingsPageQuery,
+) -> StoreResult<FindingsPage> {
+    let limit = query.limit.clamp(1, 200);
+    let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(concat!(
+        "SELECT ",
+        finding_columns!(),
+        " FROM finding WHERE boundary_id = "
+    ));
+    qb.push_bind(boundary.as_str());
+    if let Some(eng) = &query.engagement {
+        qb.push(" AND engagement_id = ").push_bind(eng.as_str());
+    }
+    if let Some(st) = &query.status {
+        qb.push(" AND status = ").push_bind(st.as_str());
+    }
+    if let Some(rem) = &query.remediation_status {
+        qb.push(" AND remediation_status = ")
+            .push_bind(rem.as_str());
+    }
+    if let Some(assignee) = &query.assignee {
+        qb.push(" AND assignee_id = ").push_bind(assignee.as_str());
+    }
+    if let Some(cursor) = &query.cursor {
+        match cursor {
+            FindingsCursor::Priority { priority_score, id } => {
+                let p = i64::from(*priority_score);
+                qb.push(" AND (priority_score < ")
+                    .push_bind(p)
+                    .push(" OR (priority_score = ")
+                    .push_bind(p)
+                    .push(" AND id > ")
+                    .push_bind(id.as_str())
+                    .push("))");
+            }
+            FindingsCursor::Status { status, id } => {
+                qb.push(" AND (status > ")
+                    .push_bind(status.as_str())
+                    .push(" OR (status = ")
+                    .push_bind(status.as_str())
+                    .push(" AND id > ")
+                    .push_bind(id.as_str())
+                    .push("))");
+            }
+            FindingsCursor::Id(id) => {
+                qb.push(" AND id > ").push_bind(id.as_str());
+            }
+        }
+    }
+    match query.sort {
+        FindingsSort::Priority => qb.push(" ORDER BY priority_score DESC, id ASC"),
+        FindingsSort::Status => qb.push(" ORDER BY status ASC, id ASC"),
+        FindingsSort::Id => qb.push(" ORDER BY id ASC"),
+    };
+    qb.push(" LIMIT ").push_bind((limit + 1) as i64);
+
+    let rows = qb.build().fetch_all(conn).await.map_err(db_error)?;
+    let mut items: Vec<FindingRecord> = rows.iter().map(finding_row).collect::<StoreResult<_>>()?;
+    let has_more = items.len() > limit;
+    items.truncate(limit);
+    Ok(FindingsPage { items, has_more })
 }
 
 pub(crate) async fn finding_in(

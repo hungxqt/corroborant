@@ -570,6 +570,17 @@ impl Store for PostgresStore {
         Ok(res)
     }
 
+    async fn list_findings_page(
+        &self,
+        boundary: &BoundaryId,
+        query: &corro_store::FindingsPageQuery,
+    ) -> StoreResult<corro_store::FindingsPage> {
+        let mut tx = self.begin_scoped(boundary).await?;
+        let res = read::list_findings_page(&mut tx, boundary, query).await?;
+        tx.commit().await.map_err(codec::db_error)?;
+        Ok(res)
+    }
+
     async fn finding(
         &self,
         boundary: &BoundaryId,

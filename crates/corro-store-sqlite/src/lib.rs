@@ -493,6 +493,14 @@ impl Store for SqliteStore {
         read::findings(&self.pool, boundary, engagement).await
     }
 
+    async fn list_findings_page(
+        &self,
+        boundary: &BoundaryId,
+        query: &corro_store::FindingsPageQuery,
+    ) -> StoreResult<corro_store::FindingsPage> {
+        read::list_findings_page(&self.pool, boundary, query).await
+    }
+
     async fn finding(
         &self,
         boundary: &BoundaryId,

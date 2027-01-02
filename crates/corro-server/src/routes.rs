@@ -36,9 +36,9 @@ use corro_model::{
     TriageStatus, UndecidedReason, UtcTimestamp, sha256,
 };
 use corro_store::{
-    BoundaryMembershipRecord, CredentialKind, CredentialRecord, JobKind, JobSpec, MembershipStatus,
-    OidcLinkRecord, PrincipalKind, PrincipalRecord, Role, RoleBinding, Store, SyncEventRecord,
-    UnitOfWork, WorkQueue, Write,
+    BoundaryMembershipRecord, CredentialKind, CredentialRecord, FindingsCursor, FindingsPageQuery,
+    FindingsSort, JobKind, JobSpec, MembershipStatus, OidcLinkRecord, PrincipalKind,
+    PrincipalRecord, Role, RoleBinding, Store, SyncEventRecord, UnitOfWork, WorkQueue, Write,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -606,82 +606,71 @@ async fn list_findings<S: Store + WorkQueue + Clone + Send + Sync + 'static>(
         },
     )
     .await?;
-    let mut rows = Vec::new();
-    if let Some(eng) = &q.engagement {
-        let eng_id = parse_engagement(eng)?;
-        rows.extend(state.store.findings(&boundary, &eng_id).await?);
-    } else {
-        for eng in state.store.list_engagements(&boundary).await? {
-            rows.extend(state.store.findings(&boundary, &eng.id).await?);
-        }
-    }
-    if let Some(st) = &q.status {
-        rows.retain(|f| &f.status == st);
-    }
-    if let Some(rem) = &q.remediation_status {
-        rows.retain(|f| f.remediation_status.as_str() == rem);
-    }
-    if let Some(assignee) = &q.assignee {
-        rows.retain(|f| f.assignee.as_ref().map(PrincipalId::as_str) == Some(assignee.as_str()));
-    }
+    let engagement = match &q.engagement {
+        Some(eng) => Some(parse_engagement(eng)?),
+        None => None,
+    };
     let sort_mode = q.sort.as_deref().unwrap_or("id");
-    match sort_mode {
-        "priority" => {
-            rows.sort_by(|a, b| {
-                b.priority_score
-                    .cmp(&a.priority_score)
-                    .then(a.id.cmp(&b.id))
-            });
-        }
-        "status" => {
-            rows.sort_by(|a, b| a.status.cmp(&b.status).then(a.id.cmp(&b.id)));
-        }
-        _ => {
-            rows.sort_by(|a, b| a.id.cmp(&b.id));
-        }
-    }
-    if let Some(cursor) = &q.cursor {
-        match sort_mode {
-            "priority" => {
-                if let Some(rest) = cursor.strip_prefix("p:")
-                    && let Some((prio_s, cur_id)) = rest.split_once(':')
-                    && let Ok(cur_prio) = prio_s.parse::<u8>()
-                {
-                    rows.retain(|f| {
-                        f.priority_score < cur_prio
-                            || (f.priority_score == cur_prio && f.id.as_str() > cur_id)
-                    });
-                } else {
-                    rows.retain(|f| f.id.as_str() > cursor.as_str());
+    let sort = match sort_mode {
+        "priority" => FindingsSort::Priority,
+        "status" => FindingsSort::Status,
+        _ => FindingsSort::Id,
+    };
+    let cursor = q.cursor.as_deref().map(|raw| match sort {
+        FindingsSort::Priority => {
+            if let Some(rest) = raw.strip_prefix("p:")
+                && let Some((prio_s, cur_id)) = rest.split_once(':')
+                && let Ok(priority_score) = prio_s.parse::<u8>()
+            {
+                FindingsCursor::Priority {
+                    priority_score,
+                    id: cur_id.to_owned(),
                 }
-            }
-            "status" => {
-                if let Some(rest) = cursor.strip_prefix("s:")
-                    && let Some((cur_st, cur_id)) = rest.split_once(':')
-                {
-                    rows.retain(|f| (f.status.as_str(), f.id.as_str()) > (cur_st, cur_id));
-                } else {
-                    rows.retain(|f| f.id.as_str() > cursor.as_str());
-                }
-            }
-            _ => {
-                rows.retain(|f| f.id.as_str() > cursor.as_str());
+            } else {
+                FindingsCursor::Id(raw.to_owned())
             }
         }
-    }
+        FindingsSort::Status => {
+            if let Some(rest) = raw.strip_prefix("s:")
+                && let Some((cur_st, cur_id)) = rest.split_once(':')
+            {
+                FindingsCursor::Status {
+                    status: cur_st.to_owned(),
+                    id: cur_id.to_owned(),
+                }
+            } else {
+                FindingsCursor::Id(raw.to_owned())
+            }
+        }
+        FindingsSort::Id => FindingsCursor::Id(raw.to_owned()),
+    });
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let has_more = rows.len() > limit;
-    rows.truncate(limit);
-    let next_cursor = if has_more {
-        rows.last().map(|f| match sort_mode {
-            "priority" => format!("p:{}:{}", f.priority_score, f.id.as_str()),
-            "status" => format!("s:{}:{}", f.status, f.id.as_str()),
-            _ => f.id.as_str().to_owned(),
+    let page = state
+        .store
+        .list_findings_page(
+            &boundary,
+            &FindingsPageQuery {
+                engagement,
+                status: q.status.clone(),
+                remediation_status: q.remediation_status.clone(),
+                assignee: q.assignee.clone(),
+                sort,
+                cursor,
+                limit,
+            },
+        )
+        .await?;
+    let next_cursor = if page.has_more {
+        page.items.last().map(|f| match sort {
+            FindingsSort::Priority => format!("p:{}:{}", f.priority_score, f.id.as_str()),
+            FindingsSort::Status => format!("s:{}:{}", f.status, f.id.as_str()),
+            FindingsSort::Id => f.id.as_str().to_owned(),
         })
     } else {
         None
     };
-    let items: Vec<_> = rows
+    let items: Vec<_> = page
+        .items
         .iter()
         .map(|f| serialize_finding(f, state.confidence))
         .collect();

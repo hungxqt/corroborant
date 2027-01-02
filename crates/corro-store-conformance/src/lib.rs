@@ -56,6 +56,7 @@ pub const CASES: &[&str] = &[
     "fk-and-zero-row-update-parity",
     "put-blob-purge-restore-parity",
     "work-queue-complete-rollback",
+    "findings-page-keyset",
 ];
 
 /// Number of concurrent appenders in `evidence-single-successor`.
@@ -104,6 +105,7 @@ pub async fn run_case<S: Store + WorkQueue>(store: &S, case: &str) -> CaseResult
         "fk-and-zero-row-update-parity" => fk_and_zero_row_update_parity(store).await,
         "put-blob-purge-restore-parity" => put_blob_purge_restore_parity(store).await,
         "work-queue-complete-rollback" => work_queue_complete_rollback(store).await,
+        "findings-page-keyset" => findings_page_keyset(store).await,
         other => Err(format!("unknown conformance case {other:?}")),
     }
 }
@@ -3755,6 +3757,249 @@ async fn work_queue_complete_rollback<S: Store + WorkQueue>(store: &S) -> CaseRe
     ensure!(
         matches!(replay_seq, Err(StoreError::Conflict { .. })),
         "telemetry seq regression must return Conflict, got {replay_seq:?}"
+    );
+    Ok(())
+}
+
+async fn findings_page_keyset<S: Store>(store: &S) -> CaseResult {
+    use corro_model::FindingClass;
+    use corro_store::{FindingsCursor, FindingsPageQuery, FindingsSort};
+
+    let b1 = setup(store, "findings-page-b1").await?;
+    let b2 = setup(store, "findings-page-b2").await?;
+    let e1 = create_engagement(store, &b1, "eng-a").await?;
+    let e2 = create_engagement(store, &b1, "eng-b").await?;
+    let e3 = create_engagement(store, &b2, "eng-other").await?;
+
+    let mk_run = |eng: &EngagementId, ord: u64| -> Result<ScanRunRecord, String> {
+        let id = ScanRunId::derive(&json!({"engagement": eng, "ordinal": ord})).map_err(show)?;
+        Ok(ScanRunRecord {
+            id,
+            engagement: eng.clone(),
+            ordinal: ord,
+            target: "/repo".to_owned(),
+            status: ScanStatus::Completed,
+            admitted_at: at(2),
+            finished_at: Some(at(3)),
+            run_manifest_sha256: Some(sha256(b"m")),
+            coverage_status: Some(CoverageStatus::Complete),
+        })
+    };
+    let r1 = mk_run(&e1, 1)?;
+    let r2 = mk_run(&e2, 1)?;
+    let r3 = mk_run(&e3, 1)?;
+    commit_one(store, &b1, Write::PutScanRun(r1.clone()), 3)
+        .await
+        .map_err(show)?;
+    commit_one(store, &b1, Write::PutScanRun(r2.clone()), 4)
+        .await
+        .map_err(show)?;
+    commit_one(store, &b2, Write::PutScanRun(r3.clone()), 5)
+        .await
+        .map_err(show)?;
+
+    let mk_f = |eng: &EngagementId, key: &str, prio: u8| -> Result<FindingUpsert, String> {
+        Ok(FindingUpsert {
+            id: FindingId::derive(&json!({"engagement": eng, "dedup_key": key})).map_err(show)?,
+            dedup_key: key.to_owned(),
+            kind: "dependency.vuln".to_owned(),
+            class: FindingClass::ActionableThirdParty,
+            proposed_by: None,
+            proposed_by_machine: false,
+            priority_score: prio,
+        })
+    };
+    commit_one(
+        store,
+        &b1,
+        Write::UpsertFindings {
+            engagement: e1.clone(),
+            scan_run: r1.id.clone(),
+            findings: vec![
+                mk_f(&e1, "k1", 80)?,
+                mk_f(&e1, "k2", 90)?,
+                mk_f(&e1, "k3", 80)?,
+            ],
+        },
+        6,
+    )
+    .await
+    .map_err(show)?;
+    commit_one(
+        store,
+        &b1,
+        Write::UpsertFindings {
+            engagement: e2.clone(),
+            scan_run: r2.id.clone(),
+            findings: vec![mk_f(&e2, "k4", 95)?, mk_f(&e2, "k5", 50)?],
+        },
+        7,
+    )
+    .await
+    .map_err(show)?;
+    commit_one(
+        store,
+        &b2,
+        Write::UpsertFindings {
+            engagement: e3.clone(),
+            scan_run: r3.id.clone(),
+            findings: vec![mk_f(&e3, "k-secret", 99)?],
+        },
+        8,
+    )
+    .await
+    .map_err(show)?;
+
+    // Cross-engagement priority paging (must exclude b2 tenant row!).
+    let p1 = store
+        .list_findings_page(
+            &b1,
+            &FindingsPageQuery {
+                sort: FindingsSort::Priority,
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(show)?;
+    ensure!(
+        p1.items.len() == 2 && p1.has_more,
+        "page 1 mismatch: {}",
+        p1.items.len()
+    );
+    ensure!(
+        p1.items[0].priority_score == 95 && p1.items[1].priority_score == 90,
+        "wrong priority order"
+    );
+
+    let last1 = p1.items.last().ok_or("missing last1")?;
+    let p2 = store
+        .list_findings_page(
+            &b1,
+            &FindingsPageQuery {
+                sort: FindingsSort::Priority,
+                cursor: Some(FindingsCursor::Priority {
+                    priority_score: last1.priority_score,
+                    id: last1.id.as_str().to_owned(),
+                }),
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(show)?;
+    ensure!(
+        p2.items.len() == 2 && p2.has_more,
+        "page 2 mismatch: {}",
+        p2.items.len()
+    );
+    ensure!(
+        p2.items[0].priority_score == 80 && p2.items[1].priority_score == 80,
+        "tie priority order mismatch"
+    );
+    ensure!(
+        p2.items[0].id < p2.items[1].id,
+        "priority tie must sort ascending by id"
+    );
+
+    let last2 = p2.items.last().ok_or("missing last2")?;
+    let p3 = store
+        .list_findings_page(
+            &b1,
+            &FindingsPageQuery {
+                sort: FindingsSort::Priority,
+                cursor: Some(FindingsCursor::Priority {
+                    priority_score: last2.priority_score,
+                    id: last2.id.as_str().to_owned(),
+                }),
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(show)?;
+    ensure!(
+        p3.items.len() == 1 && !p3.has_more,
+        "page 3 mismatch: {}",
+        p3.items.len()
+    );
+    ensure!(
+        p3.items[0].priority_score == 50,
+        "last priority item mismatch"
+    );
+
+    let mut seen: Vec<String> = p1
+        .items
+        .iter()
+        .chain(&p2.items)
+        .chain(&p3.items)
+        .map(|f| f.id.as_str().to_owned())
+        .collect();
+    seen.sort();
+    seen.dedup();
+    ensure!(
+        seen.len() == 5,
+        "duplicates or missing rows across keyset pages: {seen:?}"
+    );
+
+    // Engagement filter + status filter + ID sort + Status sort.
+    let eng_only = store
+        .list_findings_page(
+            &b1,
+            &FindingsPageQuery {
+                engagement: Some(e2.clone()),
+                status: Some("new".to_owned()),
+                sort: FindingsSort::Id,
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(show)?;
+    ensure!(
+        eng_only.items.len() == 2 && !eng_only.has_more,
+        "engagement filter mismatch"
+    );
+
+    let by_status = store
+        .list_findings_page(
+            &b1,
+            &FindingsPageQuery {
+                sort: FindingsSort::Status,
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(show)?;
+    ensure!(by_status.items.len() == 5, "status sort total mismatch");
+    ensure!(
+        by_status
+            .items
+            .windows(2)
+            .all(|w| (w[0].status.as_str(), w[0].id.as_str())
+                <= (w[1].status.as_str(), w[1].id.as_str())),
+        "status sort ordering invalid"
+    );
+
+    let after_first = store
+        .list_findings_page(
+            &b1,
+            &FindingsPageQuery {
+                sort: FindingsSort::Status,
+                cursor: Some(FindingsCursor::Status {
+                    status: by_status.items[0].status.clone(),
+                    id: by_status.items[0].id.as_str().to_owned(),
+                }),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(show)?;
+    ensure!(
+        after_first.items.len() == 4,
+        "status keyset cursor mismatch"
     );
     Ok(())
 }
