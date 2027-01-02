@@ -1,7 +1,9 @@
-// Isolated PostgreSQL 16 + real `corro-server` + local EdDSA OIDC JWKS driver for M5/M6.
-// Seeds persisted synthetic data through real `corro-server` HTTP routes, runs Playwright
-// (`web/e2e/console.spec.ts`) on real Chrome, then runs local `k6` load testing.
-// Zero external calls; refuses non-loopback targets.
+// Isolated PostgreSQL 16 + real `corro-server` + local EdDSA OIDC JWKS driver for M4/M6.
+// Supports CORRO_PG_MODE=docker|direct (CI service containers use `direct`).
+// Seeds 30 persisted synthetic findings (incl. Unicode, long text, XSS-safe literals)
+// through real PostgreSQL + kernel-audited HTTP routes, runs Playwright E2E, and
+// optionally runs local `k6` when CORRO_RUN_K6=1 (or unset locally).
+// Zero external calls; refuses non-loopback targets and non-`corro_e2e*` DB names.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -14,16 +16,43 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
 
+const pgMode = (process.env.CORRO_PG_MODE || "docker").toLowerCase();
+if (pgMode !== "docker" && pgMode !== "direct") {
+  throw new Error(`Unsupported CORRO_PG_MODE=${pgMode}; expected 'docker' or 'direct'`);
+}
 const containerName = process.env.CORRO_PG_CONTAINER || "corro-pg16-p5";
 const pgPort = Number(process.env.CORRO_PG_PORT || 55432);
 const serverPort = Number(process.env.CORRO_E2E_PORT || 18089);
 const dbName = process.env.CORRO_E2E_DB || "corro_e2e";
-const migratorUrl = `postgres://corro_migrator:migrator_pw@127.0.0.1:${pgPort}/${dbName}`;
-const appUrl = `postgres://corro_app:app_pw@127.0.0.1:${pgPort}/${dbName}`;
+if (!/^corro_e2e(?:_[a-z0-9_]+)?$/.test(dbName)) {
+  throw new Error(`Refusing unsafe CORRO_E2E_DB=${dbName}; must match ^corro_e2e(_[a-z0-9_]+)?$`);
+}
+
+function assertLoopbackUrl(rawUrl, label) {
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname;
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") {
+    throw new Error(`Refusing non-loopback ${label} host: ${host}`);
+  }
+  return rawUrl;
+}
+
+const adminUrl = assertLoopbackUrl(
+  process.env.CORRO_PG_ADMIN_URL || `postgres://postgres:postgres_pw@127.0.0.1:${pgPort}/postgres`,
+  "CORRO_PG_ADMIN_URL",
+);
+const migratorUrl = assertLoopbackUrl(
+  process.env.CORRO_PG_MIGRATOR_URL || `postgres://corro_migrator:migrator_pw@127.0.0.1:${pgPort}/${dbName}`,
+  "CORRO_PG_MIGRATOR_URL",
+);
+const appUrl = assertLoopbackUrl(
+  process.env.CORRO_PG_APP_URL || `postgres://corro_app:app_pw@127.0.0.1:${pgPort}/${dbName}`,
+  "CORRO_PG_APP_URL",
+);
 const serverBin =
   process.env.CORRO_SERVER_BIN ||
   path.join(repoRoot, "target", "debug", process.platform === "win32" ? "corro-server.exe" : "corro-server");
-const webDistDir = path.join(repoRoot, "web", "dist");
+const webDistDir = process.env.CORRO_WEB_DIST_DIR || path.join(repoRoot, "web", "dist");
 const runK6 = process.env.CORRO_RUN_K6 !== "0";
 
 const bnd1 = "bnd-11111111111111111111111111111111";
@@ -32,8 +61,11 @@ const prn1 = "prn-11111111111111111111111111111111";
 const prn2 = "prn-22222222222222222222222222222222";
 const eng1 = "eng-11111111111111111111111111111111";
 const run1 = "run-11111111111111111111111111111111";
-const fnd1 = "fnd-11111111111111111111111111111111";
-const fnd2 = "fnd-22222222222222222222222222222222";
+const fnd1 = "fnd-00000000000000000000000000000001";
+
+function redactSecrets(text) {
+  return text.replace(/postgres:\/\/[^@\s]+@/gi, "postgres://[REDACTED]@");
+}
 
 function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -117,24 +149,31 @@ function spawnAsync(cmd, args, opts = {}) {
 function runCmd(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { encoding: "utf8", ...opts });
   if (res.status !== 0) {
-    throw new Error(`${cmd} ${args.join(" ")} failed (exit ${res.status}):\n${res.stdout}\n${res.stderr}`);
+    throw new Error(
+      redactSecrets(`${cmd} failed (exit ${res.status}):\n${res.stdout || ""}\n${res.stderr || ""}`),
+    );
   }
   return res.stdout;
 }
 
-function psqlExec(db, sql) {
-  return runCmd("docker", [
-    "exec",
-    "-i",
-    containerName,
-    "psql",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-U",
-    "corro_migrator",
-    "-d",
-    db,
-  ], { input: sql });
+function psqlAdmin(sql) {
+  if (pgMode === "direct") {
+    return runCmd("psql", ["-v", "ON_ERROR_STOP=1", adminUrl], { input: sql });
+  }
+  return runCmd("docker", ["exec", "-i", containerName, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], {
+    input: sql,
+  });
+}
+
+function psqlMigrator(sql) {
+  if (pgMode === "direct") {
+    return runCmd("psql", ["-v", "ON_ERROR_STOP=1", migratorUrl], { input: sql });
+  }
+  return runCmd(
+    "docker",
+    ["exec", "-i", containerName, "psql", "-v", "ON_ERROR_STOP=1", "-U", "corro_migrator", "-d", dbName],
+    { input: sql },
+  );
 }
 
 async function waitForReady(url) {
@@ -151,19 +190,7 @@ async function waitForReady(url) {
 }
 
 // 1. Recreate clean E2E database and migrate using real corro-server binary.
-runCmd("docker", [
-  "exec",
-  containerName,
-  "psql",
-  "-v",
-  "ON_ERROR_STOP=1",
-  "-U",
-  "postgres",
-  "-c",
-  `DROP DATABASE IF EXISTS ${dbName};`,
-  "-c",
-  `CREATE DATABASE ${dbName} OWNER corro_migrator;`,
-]);
+psqlAdmin(`DROP DATABASE IF EXISTS ${dbName};\nCREATE DATABASE ${dbName} OWNER corro_migrator;\n`);
 runCmd(serverBin, ["migrate", "--migrator-url", migratorUrl, "--app-role", "corro_app"]);
 
 // 2. Generate ephemeral Ed25519 keys for admin HTTP signing & OIDC JWKS.
@@ -187,12 +214,38 @@ const jwksPort = jwksServer.address().port;
 const issuer = `http://127.0.0.1:${jwksPort}`;
 const jwksUrl = `${issuer}/.well-known/jwks.json`;
 
-// 3. Bootstrap two tenants + initial engagement/scan_run/2 findings (strictly synthetic).
+// 3. Bootstrap two tenants + 30 synthetic findings spanning pagination, statuses, Unicode, and long text.
+const statuses = [
+  "new",
+  "triaging",
+  "confirmed",
+  "remediated",
+  "accepted-not-a-problem",
+  "not-reproduced",
+  "reopened",
+];
+const findingRows = [];
+for (let i = 1; i <= 30; i++) {
+  const id = `fnd-${String(i).padStart(32, "0")}`;
+  const kind = i % 2 === 0 ? "code.sast" : "dependency.vuln";
+  const cls = i % 2 === 0 ? "actionable-first-party" : "actionable-third-party";
+  const status = statuses[(i - 1) % statuses.length];
+  const rem = status === "remediated" ? "fixed" : "open";
+  const priority = 100 - i;
+  const dedup =
+    i === 1
+      ? "dep:CVE-2026-0001:pkg:cargo/demo@1.0.0"
+      : i === 2
+        ? "sast:unicode-tiếng-việt-日本語:very_long_module_path_segment_for_responsive_layout_wrap_check.rs:12"
+        : `synth:item-${String(i).padStart(3, "0")}:pkg:cargo/lib-${i}@0.${i}.0`;
+  findingRows.push(
+    `('${bnd1}', '${id}', '${eng1}', '${dedup}', '${kind}', '${cls}', '${status}', '${rem}', ${priority}, '${run1}', '${run1}', 1)`,
+  );
+}
+
 const now = nowRfc3339();
 const emptyHash = `sha256:${sha256Hex(Buffer.from("{}"))}`;
-psqlExec(
-  dbName,
-  `
+psqlMigrator(`
 BEGIN;
 SELECT set_config('app.boundary_id', '${bnd1}', true);
 INSERT INTO boundary (id, kind, install_key_fp, created_at) VALUES ('${bnd1}', 'team', 'e2e-fp-1', '${now}');
@@ -205,16 +258,14 @@ INSERT INTO scan_run (boundary_id, id, engagement_id, ordinal, target, status, a
   VALUES ('${bnd1}', '${run1}', '${eng1}', 1, '/e2e/repo', 'completed', '${now}', '${now}', 'complete');
 INSERT INTO finding (boundary_id, id, engagement_id, dedup_key, kind, class, status, remediation_status, priority_score, first_seen_run, last_seen_run, version)
   VALUES
-    ('${bnd1}', '${fnd1}', '${eng1}', 'dep:CVE-2026-0001:pkg:cargo/demo@1.0.0', 'dependency.vuln', 'actionable-third-party', 'new', 'open', 95, '${run1}', '${run1}', 1),
-    ('${bnd1}', '${fnd2}', '${eng1}', 'sast:rule-demo:app.rs:12', 'code.sast', 'actionable-first-party', 'new', 'open', 70, '${run1}', '${run1}', 1);
+${findingRows.join(",\n")};
 COMMIT;
 BEGIN;
 SELECT set_config('app.boundary_id', '${bnd2}', true);
 INSERT INTO boundary (id, kind, install_key_fp, created_at) VALUES ('${bnd2}', 'team', 'e2e-fp-2', '${now}');
 INSERT INTO principal (boundary_id, id, kind, display_name, created_at) VALUES ('${bnd2}', '${prn2}', 'human', 'e2e-other', '${now}');
 COMMIT;
-`,
-);
+`);
 
 // 4. Write temp corro.toml pointing web_dist_dir at web/dist and start real corro-server.
 const tmpDir = fs.mkdtempSync(path.join(process.env.TEMP || "/tmp", "corro-e2e-"));
@@ -259,7 +310,7 @@ try {
     const r = await signedFetch(baseUrl, adminKp.privateKey, adminPubRaw, method, pq, body);
     assert.ok(
       expected.includes(r.status),
-      `${method} ${pq} returned ${r.status} (expected ${expected}): ${r.text}`,
+      `${method} ${pq} returned ${r.status} (expected ${expected}): ${redactSecrets(r.text)}`,
     );
     return r.json;
   };
@@ -272,11 +323,11 @@ try {
   });
   await mustOk("POST", `/v1/boundaries/${bnd1}/projects`, {
     slug: "demo-app",
-    display_name: "Demo App",
+    display_name: "Demo App — Kiểm thử UTF-8 日本語",
     default_branch: "main",
   });
   await mustOk("POST", `/v1/boundaries/${bnd1}/findings/${fnd1}/comment`, {
-    body: "Synthetic triage note for E2E verification",
+    body: "Synthetic triage note (Tiếng Việt) <script>window.__xss=1</script> " + "longtoken".repeat(12),
   });
   await mustOk("POST", `/v1/boundaries/${bnd1}/findings/${fnd1}/assign`, {
     expected_version: 1,
@@ -327,7 +378,7 @@ try {
     tz_offset: "+00:00",
   });
 
-  // 6. Mint valid & expired EdDSA OIDC JWTs and run Playwright browser E2E on local Chrome.
+  // 6. Mint valid & expired EdDSA OIDC JWTs and run Playwright E2E (zero token logging).
   const adminJwt = makeJwt(oidcKp.privateKey, jwkKid, issuer, "e2e-admin-sub", 3600);
   const expiredJwt = makeJwt(oidcKp.privateKey, jwkKid, issuer, "e2e-admin-sub", -600);
 
@@ -348,11 +399,10 @@ try {
   );
   console.log(e2eRes.stdout);
   if (e2eRes.status !== 0) {
-    console.error(e2eRes.stderr);
-    console.error("SERVER LOGS:\n" + serverLogs);
+    console.error(redactSecrets(e2eRes.stderr));
+    console.error("SERVER LOGS:\n" + redactSecrets(serverLogs));
     process.exitCode = e2eRes.status || 1;
   } else if (runK6) {
-    // 7. Run local k6 load test against the same live PG16-backed corro-server instance.
     const k6Res = await spawnAsync(
       "k6",
       [
@@ -369,7 +419,7 @@ try {
     );
     console.log(k6Res.stdout);
     if (k6Res.status !== 0) {
-      console.error(k6Res.stderr);
+      console.error(redactSecrets(k6Res.stderr));
       process.exitCode = k6Res.status || 1;
     }
   }
